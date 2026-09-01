@@ -148,9 +148,9 @@ What does my week look like?
 
 Do I have any conflicts or back-to-backs this week?
 
-Find me 90 minutes of free time tomorrow morning for SeattleCouncilmatic work.
+Find me 90 minutes of free time tomorrow morning for the civic-data project work.
 
-Schedule 2 hours for "Add transit data support to SeattleCouncilmatic" 
+Schedule 2 hours for "Add transit data support to the civic-data project" 
 on Thursday afternoon.
 
 I have a dentist appointment Tuesday at 2pm — add it to both my calendar and Notion.
@@ -166,9 +166,23 @@ What tasks do I have due this week?
 # Verify syntax
 python -m py_compile schedule_mcp/server.py
 
+# Run the test suite
+uv run pytest
+
 # Run with MCP Inspector for interactive testing
 npx @modelcontextprotocol/inspector uv run schedule-mcp
 ```
+
+### Tests
+
+The suite pins the behavior of the free-slot walker and the conflict scanner —
+the synthesis logic that has no equivalent elsewhere — using hand-authored
+Google Calendar payloads. Nothing touches the network and no credentials are
+needed.
+
+It pins current behavior, **bugs included**. `tests/test_known_defects.py`
+holds the corrected behavior as strict `xfail`s, so fixing a defect turns its
+test into an unexpected pass and the suite fails until the marker is removed.
 
 ## Project Structure
 
@@ -178,6 +192,7 @@ schedule_mcp/
 ├── uv.lock
 ├── .env.example
 ├── README.md
+├── tests/                     # Behavior-pinning suite; hand-authored fixtures
 └── schedule_mcp/
     ├── __init__.py
     ├── server.py              # MCP server entry point

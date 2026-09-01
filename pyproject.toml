@@ -21,8 +21,17 @@ dependencies = [
     "tzdata>=2024.1",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
 [project.scripts]
 schedule-mcp = "schedule_mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["schedule_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

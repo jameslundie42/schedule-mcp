@@ -13,7 +13,7 @@ Setup:
 
 Usage with Claude:
     - "What does my week look like?"
-    - "Schedule 2 hours for SeattleCouncilmatic work tomorrow"
+    - "Schedule 2 hours for the civic-data project work tomorrow"
     - "Do I have any conflicts this week?"
     - "Add my dentist appointment from Google Calendar to Notion"
 """
