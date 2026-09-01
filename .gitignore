@@ -13,3 +13,9 @@ google_credentials.json
 
 # uv
 .python-version
+
+# Project registry -- personal project inventory, see projects.example.toml
+projects.toml
+
+# Full-detail working copies -- real project and org names, decision journal
+*.private.md

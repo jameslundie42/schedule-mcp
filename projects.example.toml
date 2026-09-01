@@ -1,0 +1,42 @@
+# Project registry -- the controlled vocabulary for the `project` dimension (D6).
+#
+# Copy to projects.toml and fill in your own. projects.toml is gitignored on
+# purpose: the slug list is a personal project inventory, it says what you work
+# on, and this repo is public. Only this example is committed.
+#
+# THE SLUG RULE
+#
+#   ^[a-z0-9]+(-[a-z0-9]+)*$
+#
+#   Lowercase ASCII, digits allowed, `-` between words a person would say
+#   separately. Acronyms and brand names are single tokens -- `abcd`, never
+#   `a-b-c-d`. So `example-project` splits and `fieldwork` would not.
+#
+# TWO GUARDS, neither of which substitutes for the other:
+#
+#   1. The vocabulary is CLOSED. A `project` value not listed here is rejected
+#      at load, so a typo fails loudly instead of quietly minting a new project.
+#   2. The regex is applied when a slug is ADDED. It catches a malformed new
+#      slug; it cannot catch a misspelling of an existing one.
+#
+# Implementing both is a Phase 5 deliverable. Until then this file is the
+# schema and the vocabulary lives here by convention only.
+
+[projects.example-project]
+display_name    = "Example Project"
+
+# Trilium note ID, never a title. The link is by ID precisely so the note can be
+# renamed in the UI without breaking the provider -- see section 4.
+trilium_note_id = "abc123def456"
+
+# CATEGORIES value on VTODOs. A verbatim string match: case and spelling matter
+# here in a way they never do for the Trilium note's title.
+task_tag        = "example-project"
+
+# Where new events for this project are created. Must be a calendar you can
+# write to -- never a subscription, which is read-only by design (D6).
+write_calendar  = "personal"
+
+# Everything merged in for viewing, writable or not. Kept separate from
+# write_calendar so the server never tries to POST into a read-only feed.
+read_calendars  = ["personal", "https://example.org/shared-calendar.ics"]
