@@ -1,0 +1,4 @@
+# Normalize all text to LF in the index and in the working tree.
+# Without this, line endings depend on each clone's core.autocrlf setting and
+# diffs in a refactor fill up with identical-text line flips.
+* text=auto eol=lf

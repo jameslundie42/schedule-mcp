@@ -1,0 +1,397 @@
+# schedule-mcp v2 — Architecture & Migration Plan
+
+**Status:** proposed, not started
+**Baseline:** commit `e5a14e0`, v1 (Google Calendar + Notion)
+
+**Owner key**
+
+- **[ME]** the operator, hands-on. Credentials, installs, licensing, and any call needing personal judgment.
+- **[CODE]** Claude Code tab. Git-tracked work: config, code changes, testing.
+- **[COWORK]** Claude Cowork tab. Planning, tracking, research, documentation, recurring reviews.
+
+---
+
+## 1. What v2 is
+
+v2 is the same server, next version — built in this repo, not a new one.
+
+Two things change:
+
+1. **Backends.** Nextcloud and TriliumNext (self-hosted) replace Notion. Google Calendar stays, demoted to a read-mostly secondary source.
+2. **Scope.** v1 was a personal scheduler. v2 is meant to grow into the hub across side projects — civic work, community organizing, software side projects, creative work, and whatever comes next. The project list itself lives in an untracked registry, not in this repo (D6). v2 builds the *schema* for that; the hub *views* come later.
+
+Non-goals for v2: cross-project rollup dashboards, per-project scheduling policy, ReaperMCP integration. All deferred by design.
+
+---
+
+## 2. Decisions
+
+### D1 — Modify v1 in place; do not rewrite.
+
+The `clients/` ↔ `tools/` seam a provider abstraction needs already exists, `server.py` is a clean composition root, and the whole first-party codebase is ~1,900 lines. The durable asset is the synthesis logic in `tools/schedule.py` — week overview, conflict detection, task blocks. That logic is provider-independent in intent and expensive to re-derive.
+
+### D2 — One server, multiple providers. Never two servers.
+
+Google Calendar is being kept, not dropped. A separate Nextcloud-only server would mean two MCP servers both exposing "get my events" — the model picks one, silently, and a week overview comes back half-empty. One server merges both.
+
+### D3 — Nextcloud (CalDAV) is the system of record for time *and* tasks.
+
+Events as VEVENT, tasks as VTODO, in the same CalDAV service. One auth, one sync, and the two interoperate natively for free/busy math.
+
+Rejected alternative: tasks in Trilium. Trilium's ETAPI gives notes with attributes; a typed task store built on it means expressing every property as an attribute and every query as attribute search. That is rebuilding Notion's database engine on a note tree.
+
+### D4 — Trilium holds context, not records.
+
+Per-project home notes, meeting notes, research, creative drafts. Linked from tasks and events by URL or attribute. The MCP server *queries* Trilium; it never becomes a second note store.
+
+### D5 — The appointment/event split collapses.
+
+v1 needed two records per appointment because Google Calendar could not hold typed metadata and Notion could not hold time. It bridged them with a `GCal Event ID` field and a dedup lookup — the messiest part of v1.
+
+CalDAV holds both natively:
+
+| v1 Notion field | v2 VEVENT |
+|---|---|
+| Type (select) | `CATEGORIES` |
+| Canceled (select) | `STATUS:CANCELLED` |
+| Recurring (select) | `RRULE` |
+| Notes (rich text) | `DESCRIPTION` |
+| Start / End | `DTSTART` / `DTEND` |
+| GCal Event ID | *not needed for native records* |
+
+Four tools and the whole duplicate-sync problem disappear. Google-sourced events still need joining on read, but that is "read and merge," not "keep two writable records in sync."
+
+### D6 — `project` is a first-class field from day one.
+
+Every task, event and note carries one, even while the hub views don't exist yet. Schema is cheap before data exists and expensive after: adding this later means hand-backfilling every record or writing a classifier to guess from titles.
+
+**Project is a tag, not a collection.** Both tasks and events encode it as `CATEGORIES`, on lists and calendars the operator owns. A unified cross-project week view is the entire point of the hub and should be one round trip, not N.
+
+**Know what that costs, because it is not free.** CalDAV sharing is **collection-level** — you share a whole calendar with a person, or publish it by link. There is no mechanism to share "the events tagged `example-project`" out of a personal calendar. So for any project with a real audience — a co-lead, volunteers, a partner organization — tagging buys the operator a unified view and buys that audience nothing at all. Two consequences, worth stating plainly rather than discovering later:
+
+- **The audience sees nothing until a collection is split out.** That cost is paid from day one, not deferred.
+- **Splitting later is a move, not a filter.** Events have to be relocated into a new collection; no query turns a tag into a share. It stays mechanical rather than expensive because `project` rides on every record from the start — that is what this decision buys — but it is a migration, and its cost grows with the event count.
+
+Tag-only is the right default while a project's calendar is empty or its audience is not yet reading it. Revisit per project when that changes.
+
+A project's calendars come in three access modes, and the provider must distinguish them:
+
+| Mode | Example | Writable? |
+| --- | --- | --- |
+| Owned | a calendar on the operator's own Nextcloud | yes |
+| Shared with write | a calendar shared from another account with edit rights | yes |
+| Subscribed (ICS/webcal) | an external feed added under Nextcloud *Subscriptions* | **no** |
+
+A subscription is read-only by design — no amount of CalDAV coaxing writes to it. So a project whose calendar is a subscription still needs a write target elsewhere: new events land on a calendar the operator owns, carrying the project tag, and the subscribed feed is merged in for viewing only.
+
+**Read is cheap, write is expensive.** Subscribing to an ICS feed costs nothing — no auth, no integration, no permission negotiation with another organization — and buys full visibility in the week overview. Write access requires ownership or a granted share. The default for any calendar the operator does not own should be read-only subscription, with write reserved for calendars they actually control.
+
+The tool surface is unaffected: `project` is still a parameter, and the provider maps a project to `(write_calendar, read_calendars, tag)`. Merging across collections is the provider's job, not the caller's.
+
+Projects are **multi-tagged, not nested.** `CATEGORIES` is multi-valued, so an item touching two projects carries both slugs. No `parent/child` path syntax — folder nesting on disk is not a task hierarchy.
+
+Project slugs live in a versioned config file in this repo — a controlled vocabulary, so the tag never drifts into `example-project` / `Example-Project` / `city-example-project`. **The normalization rule.** A slug is lowercase ASCII, digits allowed, with `-` as the only word separator:
+
+```
+^[a-z0-9]+(-[a-z0-9]+)*$
+```
+
+Acronyms and brand names are single tokens — `abcd`, not `a-b-c-d`. Hyphens separate *words a person would say separately*, which is why `example-project` splits and `fieldwork` would not.
+
+**The values live outside this repo.** The slug list is a personal project inventory — it says what its owner works on, which is theirs to disclose and not something a public repo should carry. So the registry file is **untracked and gitignored**, and `projects.example.toml` is committed in its place: same schema, placeholder values, the rule written down.
+
+This revises the original D6 wording, which had the registry as a *versioned* config file in this repo. That bought an audit trail of when a slug was added or renamed, and untracking it gives that up — a real loss, accepted knowingly. The drift protection D6 actually cares about does not depend on version control: it comes from the vocabulary being closed and validated at load, which works the same whether the file is tracked or not.
+
+**Two guards for whoever writes the registry.** The vocabulary is **closed**: validation rejects any `project` value not in the list, so a typo fails loudly instead of quietly minting a ninth project. The regex above is the second guard, applied when a slug is *added* — it cannot catch a misspelling of an existing slug, only a malformed new one. Both matter, and neither substitutes for the other. Moving that registry into a Trilium note is a later option if editing without a deploy becomes worth it.
+
+### D7 — The tool surface stays fixed and provider-neutral.
+
+`project` is a **parameter, not a namespace.** Tool count must not grow when a project is added — the surface stays ~12-15 tools whether there are two projects or ten. Names become verb-first and backend-free (`events_list`, not `gcal_get_events`).
+
+Renames break saved prompts and muscle memory, so they happen **once**, in the same cut as the provider work.
+
+### D8 — Federated. The hub points at project state; it does not absorb it.
+
+Settled by reading the §9 case study, which is the hardest case in the set.
+
+That project's state does not live in tasks and events. It lives in a **Control Doc** — a deliverables register of 16 versioned artifacts with lifecycle status, a dated decisions log with rationale, and an open-questions list. The doc states its own design property outright: *"share this file plus the Scope Log — that's enough to restore context without re-crawling."*
+
+If schedule-mcp became the system of record for those items, that property breaks. The Control Doc stops being self-contained, and a project that currently rehydrates from two files would instead need a running MCP server and a reachable self-hosted box. That is a straight downgrade.
+
+So the hub federates: Nextcloud owns time and dated commitments, Trilium holds context and links, and each project's own artifacts stay authoritative for their own domain. A project can leave the hub without a migration.
+
+### D9 — Org-owned calendars stay with their owner. Google is not only legacy.
+
+D3 demotes Google to read-mostly. That is right for the operator's *own* calendars and wrong as a blanket rule, because some calendars are not theirs to move.
+
+A project run by an outside organization typically has its own calendar, on whatever platform that organization already uses. The instinct is to bridge it into Nextcloud so everything lives in one place. Don't:
+
+1. **It isn't your data.** Migrating another organization's calendar onto your hardware is their decision, not yours.
+2. **It can invert the other organization's own goals.** If a group is trying to reduce its dependence on any single volunteer, moving its calendar onto that volunteer's self-hosted box reproduces the failure mode with a new hostname.
+3. **Reading it costs nothing anyway.** Either the organization shares the calendar natively — Google Calendar sharing is granular, and a shared calendar appears in the existing `calendarList()`, readable through the OAuth token this server already holds — or its feed is subscribed read-only under Nextcloud *Subscriptions*. Neither is a sync, a bridge, or a new provider.
+
+**Prefer the subscription unless write access is actually needed.** A subscription copies nothing and owns nothing: the calendar stays with its owner, who still administers it, and it depends on none of your hardware. Nextcloud renders a view of a feed it cannot write to. A native share is worth asking for only when the operator genuinely needs to *create* events on that calendar — and often they do not, in which case new events land on a calendar they own carrying the project tag, and the external feed is merged for viewing.
+
+Note the interaction with D6: if a project's own calendar is a read-only subscription and the project gets no dedicated collection, then it has **no writable shared calendar at all**. Its audience sees nothing the operator creates. That is a legitimate configuration — it is what tag-only means — but it should be a choice, not a surprise.
+
+So: **Nextcloud is the system of record for the operator's own time and tasks. Calendars owned by other people or organizations stay where their owner keeps them**, merged in for reading and written to only where a share genuinely exists. Data sovereignty is about your data; someone else's shared calendar is a different thing, and moving it would be the wrong kind of ownership.
+
+---
+
+## 3. Target architecture
+
+```
+tools/          MCP tool definitions. Provider-agnostic.
+                Speaks only the domain model.
+     |
+domain/         Event, Task, Project, FreeSlot. Normalized shapes.
+     |          <-- v1's missing layer
+providers/      NextcloudProvider, GoogleProvider, TriliumProvider
+                Each maps its wire format to the domain model.
+     |
+clients/        Thin transport: CalDAV, Google API, ETAPI.
+```
+
+**The specific flaw this fixes.** `clients/notion.py` already normalizes, via `_simplify_appointment` / `_simplify_task`. `clients/gcal.py` does not — it returns raw Google dicts. So `tools/schedule.py` parses Google's wire format directly (`ev["start"].get("dateTime") or ev["start"].get("date")`), and `_slim_event()` sits in the logic layer. Normalizing the Google side to match the Notion side is the bulk of the refactor, and it's roughly 200 lines.
+
+---
+
+## 4. Domain model
+
+```python
+Task:   id, source, project, name, status, due, url, tags[],
+        external_ref
+Event:  id, source, project, title, start, end, all_day,
+        status, location, description, url, recurrence,
+        external_ref
+Project: slug, display_name, trilium_note_id, task_tag,
+         write_calendar, read_calendars[]
+```
+
+**`write_calendar` and `read_calendars[]` are deliberately separate.** A project's calendars are not all writable and not all owned. The case study in §9 has four relevant feeds and, since that project's own calendar is a read-only subscription, **none of its own feeds accepts a write** — the only write target is a calendar the operator owns. Collapsing them into a single `calendar` field would make the server try to POST into a read-only subscription and fail at runtime, in a tool call, in front of the user.
+
+**`external_ref` is not optional decoration.** The §9 case study's own reboot plan already carries authoritative task IDs — `P0.1`, `P1.2`, `P1.5`, `P2.2`, `P4.3` — living in a versioned markdown file outside this repo. A VTODO created for one of them must carry that ID back, or two systems end up both claiming to own the task's status and they drift. Same class of fix as `project`: cheap to add now, expensive once records exist.
+
+**`trilium_note_id` means Trilium note titles do not have to match anything.** The link from a project to its home note is an ID, so the note can be titled whatever reads best to a human — a full organization name for a terse slug — and can be renamed in the Trilium UI without breaking the provider. `display_name` exists for the human-facing name precisely so the slug never has to carry that job. Matching by title would be the fragile design: a rename in the UI would silently break the link, which is what stable IDs exist to prevent.
+
+The freedom stops at titles. Anywhere a project is named as a *value* — `CATEGORIES` on a VEVENT or VTODO, or a `project` attribute on a Trilium note — it is a string match and must be the slug verbatim, case included.
+
+`source` (`nextcloud` | `google` | `trilium`) is carried on every record so merged views stay debuggable and writes route back to the right provider.
+
+`all_day` is explicit rather than inferred from whether a datetime parsed — see defect #2.
+
+---
+
+## 5. Phases
+
+Sequenced so the server stays usable throughout. No phase leaves it broken.
+
+> **v1 is not running, and has not been since 2026-02-17.** The Google token expired from disuse and the Notion account has been deleted. There is no live service to protect and no user to keep working. The usual "never leave it broken" constraint does not apply — the sequence below is free to demolish before it builds.
+
+### Phase 0 — Safety net  `[CODE]`
+
+There are currently **zero tests**. Nothing would catch a regression in the free-slot or conflict logic, which is exactly the logic that justifies keeping v1.
+
+- **Hand-author fixtures**, do not record live ones. Google is unreachable until re-auth and Notion no longer exists. Write fixtures matching the documented Google Calendar `events.list` shape — including the all-day (`start.date`) case, which is where defects #2 and #3 live.
+- Pin current behavior of `find_free_slots` and `schedule_find_conflicts` — pure logic over event dicts, no network needed
+- Pin the bugs *as they are*, so Phase 1 diffs are visible
+- Skip `schedule_week_overview` for now; it calls Notion and is about to lose half its inputs
+
+Hand-authored fixtures turn out to be the better choice anyway: deterministic, no personal data in the repo, and committable.
+
+**Gate:** tests green against v1 before anything else moves.
+
+### Phase 1 — Archive Notion, then delete it, then fix what remains  `[CODE]`
+
+**Archive first — this is a required step, not a nicety.** Removing working code from `HEAD` should never mean losing it, and git already solves this properly. Before the deletion commit:
+
+```
+git tag -a v1.0-notion -m "Last commit with the Google Calendar + Notion backend intact. Notion retired when the account was closed; see docs/v2-architecture.md."
+git push origin v1.0-notion
+```
+
+(Single line deliberately — a backslash continuation would break under PowerShell on this Windows host.)
+
+Tag the commit *immediately before* the deletion. That makes `git diff v1.0-notion..HEAD` mean exactly "what v2 changed" — tagging the older `e5a14e0` instead would fold line-ending normalization and doc additions into every future comparison as noise.
+
+Two things to be clear-eyed about:
+
+- **The Phase 0 tests at that tag do not cover Notion.** They cannot — the account is gone, so no fixtures exist, and Phase 0 deliberately skips `schedule_week_overview`. Those tests protect the code that *survives*. The Notion implementation is archived as readable source, not as anything runnable or verifiable, and it will never be testable again. That is the correct expectation for an archive.
+- **Forgetting the tag is recoverable.** The commit stays in history regardless, so `git tag -a v1.0-notion <sha>` works retroactively at any point. The gate exists to make it deliberate, not because the window closes.
+
+Then add a **History** section to `README.md`, landing in the same commit as the deletion:
+
+```markdown
+## History
+
+v1 (through August 2026) integrated Google Calendar and **Notion** — Notion Appointments
+for appointment context, Notion Tasks for the task list. That backend was retired when the
+Notion account was closed; v2 uses Nextcloud (CalDAV) and TriliumNext instead.
+
+The complete Notion implementation is preserved at the `v1.0-notion` tag —
+`git checkout v1.0-notion` to read it. See `docs/v2-architecture.md` for why it was
+retired rather than ported to the provider interface.
+```
+
+With that in place the code is archived rather than erased, and `HEAD` stays clean. Now delete rather than port:
+
+- `clients/notion.py` (412 lines), `tools/appointments.py` (240), `tools/tasks.py` (177)
+- The eight `notion_*` tool registrations; `notion-client` from `pyproject.toml`
+- `schedule_week_overview` reduces to calendar events only until Nextcloud lands
+
+**Why not keep Notion as a dormant, unmaintained connector?** Because the account is deleted, so nothing can authenticate against it. Once `providers/` exists, Notion would either need porting to the interface — real work, unverifiable — or sit outside it as code that no longer compiles against the abstraction, which is deletion with extra steps. And the eight `notion_*` tools would stay in the surface, where the model cannot tell a dead tool from a live one: it calls `notion_get_tasks`, gets an auth error, and burns a turn. The extensibility worth preserving lives in the provider interface, not in the dead implementation.
+
+That is ~830 of ~1,900 lines removed, and it moots defects #4 and #5 — the data-source ID mismatch and the hardcoded database IDs both vanish with the file. The repo is public, so those IDs are already disclosed; stop shipping them, but do not rewrite history over identifiers that are not credentials.
+
+Then fix the defects that survive: **#1, #2, #3** (free-slot and timezone bugs), **#6** (cruft), **#7, #8** (OAuth error handling and moving re-auth out of the credential path into a `schedule-mcp auth` command). See §6.
+
+**Note this does not flip the build-vs-rewrite call**, though it makes it closer. What remains after the deletion — the Google client, the synthesis logic in `tools/schedule.py`, the OAuth flow, the FastMCP scaffolding and the pydantic input models — is precisely the part worth keeping.
+
+### Phase 2 — Domain model + normalize Google  `[CODE]`
+
+- Add `domain/` with Event, Task, Project
+- `clients/gcal.py` returns domain objects, matching what the Notion client already does
+- `tools/schedule.py` stops touching wire formats; delete `_slim_event()` from the logic layer
+- Delete the unused `SyncGCalToNotionInput` stub
+
+**Gate:** Phase 0 tests still green, now against domain objects. Behavior unchanged.
+
+### Phase 3 — Provider interface + Nextcloud  `[ME]` then `[CODE]`
+
+- **[ME]** Nextcloud Calendar + Tasks apps installed and reachable; app password issued
+- **[CODE]** `providers/` interface, extract Google behind it
+- **[CODE]** `NextcloudProvider` — CalDAV VEVENT + VTODO
+- Tasks return to the server here, on Nextcloud, for the first time since Phase 1
+
+**Gate:** a week overview renders events from Google and Nextcloud merged, plus tasks from Nextcloud.
+
+### Phase 4 — Trilium context layer  `[ME]` then `[CODE]`
+
+- **[ME]** ETAPI enabled, token issued, scoping decided
+- **[CODE]** `TriliumProvider`: read project home notes, link tasks/events to notes
+
+**Scoping boundary.** The provider reads **one configured root note and its subpages, and nothing else.** Everything outside that subtree is out of AI reach. Treat the first choice of root as provisional, refinable once the provider exists and the shape of what it actually needs is visible.
+
+An allow-list rooted at one subtree is the right shape for this: it fails closed, so a note added anywhere else in the tree is out of reach by default rather than needing to be remembered and excluded. Enforce it in the provider as a hard boundary on every read — not as a search filter a later caller can widen — and make a request outside the subtree an error rather than an empty result, so a scoping mistake is loud.
+
+### Phase 5 — Project dimension + tool rename  `[CODE]`
+
+- Project registry config file + validation
+- `project` threaded through every tool and domain object
+- Tools renamed provider-neutral (D7) — one cut, all at once
+- README and MCP config updated in the same commit
+
+### Phase 6 — Cutover  `[ME]`
+
+Much reduced: with Notion deleted there is no data migration and no provider to retire.
+
+- **[ME]** enter live tasks and events into Nextcloud, tagging `project` on the way in
+- **[ME]** settle where events for an audience-bearing project land — a calendar the operator owns carrying that project's tag, or a collection they own and share (§8). A read-only subscription is not an answer, since it cannot be written to
+- Confirm Google's final role — merged in-server, or subscribed into Nextcloud
+
+---
+
+## 6. Known defects in v1
+
+Found by source reading. All live at `e5a14e0`. None are in the README or any issue tracker.
+
+| # | File | Defect |
+|---|---|---|
+| 1 | `clients/gcal.py` | `find_free_slots` emits only **one slot per gap**, anchored at the gap start. An empty day returns a single candidate, not a set of options, despite the plural docstring. |
+| 2 | `clients/gcal.py` | `find_free_slots` treats **all-day events as busy windows spanning the day**. One birthday returns *zero* free slots for that day. High likelihood this has already bitten. |
+| 3 | `clients/gcal.py`, `tools/schedule.py` | All-day events parse to **naive** datetimes; `.astimezone(tz)` then assumes *system* local time rather than `LOCAL_TIMEZONE`. Silent skew. |
+| 4 | `clients/notion.py` | `notion.data_sources.query(APPOINTMENTS_DB_ID, ...)` passes a **database** ID where the 2025-09-03 API expects a **data source** ID. Works via compat today; latent break. |
+| 5 | `clients/notion.py` | Real Notion database IDs **hardcoded as fallback defaults** and pushed to a public repo. Not credentials, but identifying metadata. |
+| 6 | several | Cruft: unused `SyncGCalToNotionInput`; `_date_prop(is_datetime=...)` accepted and ignored; `pytz` declared but unused (code uses `zoneinfo`); README says Tasks field `Due` while code queries `Due Date`. |
+| 7 | `auth/google_auth.py` | A dead refresh token surfaces as a raw `invalid_grant: Bad Request` inside a tool response. The one error a personal server is *guaranteed* to hit eventually gets the least useful message. Catch `RefreshError` and return actionable text naming the re-auth command. |
+| 8 | `auth/google_auth.py` | Re-auth happens via `flow.run_local_server(port=0)` **inside the credential path**, so a token expiry mid-session tries to open a browser from a stdio MCP server. Re-auth belongs in a separate CLI entry point (`schedule-mcp auth`), never inside a tool call. |
+| 9 | `tools/schedule.py` | `schedule_find_conflicts` compares each event only to the **next one** in sorted order, so an event nested inside a longer one hides every later collision with it. Offsite 09:00–17:00, Standup 10:00–10:30, Clinic 16:00–16:30 reports one overlap where there are two. Found while writing the Phase 0 pin; not yet assigned to a phase. |
+
+`.env` is correctly gitignored and untracked. No credential exposure found.
+
+Defects 1–3 die naturally in Phase 3 if the Nextcloud free/busy path replaces the hand-rolled slot walker — but they should still be fixed in Phase 1, because Google stays as a merged source and the same code path survives.
+
+---
+
+## 7. Tool surface: before → after
+
+v1 has 17 tools. v2 has fewer, despite doing more, because D5 collapses the appointment/event duality.
+
+| v1 | v2 |
+|---|---|
+| `gcal_list_calendars` | `calendars_list` |
+| `gcal_get_events` | `events_list` |
+| `gcal_create_event` | `events_create` |
+| `gcal_update_event` | `events_update` |
+| `gcal_delete_event` | `events_delete` |
+| `gcal_find_free_slots` | `slots_find` |
+| `notion_get_appointments` | *folded into* `events_list` |
+| `notion_create_appointment` | *folded into* `events_create` |
+| `notion_update_appointment` | *folded into* `events_update` |
+| `notion_get_appointment_by_gcal_id` | *gone — D5* |
+| `notion_get_tasks` | `tasks_list` |
+| `notion_get_overdue_tasks` | `tasks_overdue` |
+| `notion_create_task` | `tasks_create` |
+| `notion_update_task` | `tasks_update` |
+| `schedule_week_overview` | `schedule_week_overview` |
+| `schedule_task_block` | `schedule_task_block` |
+| `schedule_find_conflicts` | `schedule_find_conflicts` |
+| — | `projects_list` |
+
+Every `events_*` and `tasks_*` tool takes an optional `project` filter and an optional `source` filter.
+
+---
+
+## 8. Open questions
+
+- **Google's role once Nextcloud is live.** Read-mostly merge in the server, or subscribe the Google calendars into Nextcloud so one CalDAV client covers both? The second is less code and one less auth path, but it couples the calendars — and if every Google calendar arrives by subscription, the Google provider has nothing writable left to carry. That is the difference between shipping two calendar providers or one. It also makes `source` report `nextcloud` for records that originate in Google, which is exactly the debuggability that field exists for. Decide before the provider interface is written.
+- **Where a shared project's events should live.** Tag-only leaves a project's audience unable to see anything the operator creates (D6), and splitting a dedicated collection out later is a move rather than a filter. The trigger is per project: revisit when that project's audience actually needs to read the calendar.
+- **Project registry location.** A gitignored config file to start. Whether it moves into a Trilium note depends on how often the project list actually changes. Revisit after Phase 5.
+- **Trilium scope refinement.** The provider reads one configured subtree and nothing else. Whether that boundary needs to be finer — per-note exclusions inside the subtree, say — is not answerable until the provider exists and the shape of what it needs is visible.
+
+---
+
+## 9. Case study — the hardest project in the set
+
+Read from a project folder of ~2,000 files. Used as the stress test for the v2 schema, because it is the least schedule-shaped project in the set. Referred to below as **the civic project** — a volunteer-run community effort with a real outside audience — and **the partner org**, a neighbouring organization it has a long and deliberately unresolved relationship with. Both are real; they are anonymized here because project identities live in the untracked registry, not in this repo (D6).
+
+**What it actually is.** Two layers in one folder:
+
+1. An inherited **citywide archive** from the wider movement the project belongs to — material going back to 2010, handbooks, radio and emergency-comms material, training decks, per-chapter folders. Mostly `.pdf` / `.docx` / `.pptx`. Read-only reference. Not the project's own concern.
+2. The **local chapter's reboot**, in a planning-docs subfolder — ~1,500 lines of markdown, actively maintained (Control Doc v1.15, last updated 2026-08-15).
+
+**Its state model, and why it doesn't fit tasks.** The Control Doc carries a deliverables register (16 artifacts, each versioned, each with a lifecycle status like *Released* / *Draft for review* / *Content-complete*), a decisions log of dated entries with rationale, and an open-questions list using three states — `[ ]`, `[X]`, `[~]` for partially done. None of that is a task list. It is closer to a set of ADRs plus a release register.
+
+**The slice that does fit.** Dated commitments, and there are real ones: a mid-July tabling event, a national community night in early August, the post-social volunteer push, the partner org's board and committee meetings, an outdoor film series, the annual citywide drill each May/June, and the phase targets in the reboot plan (Phase 1 July–Aug 2026 through Phase 4 from Jan 2027). These are ordinary tasks and events and the v2 schema handles them as-is.
+
+**What it changed in the design:**
+
+| Finding | Change |
+|---|---|
+| Project state lives in a self-contained Control Doc that must stay self-contained | D8 — federated, not centralized |
+| The reboot plan owns authoritative task IDs (`P1.2`, `P4.3`, …) | `external_ref` added to the domain model |
+| The civic project has a co-lead, volunteers and a standing relationship with the partner org — a real audience | D6 corrected: shared projects get their own CalDAV collection, because CalDAV sharing is collection-level and a tag cannot be shared |
+| The partner org appears as a *counterparty* in the civic project's own checklist, despite being the parent folder on disk | Projects are multi-tagged, not nested |
+
+**Not in scope for schedule-mcp**, and worth stating so it doesn't creep in: the deliverables register, the decisions log, document version tracking, and the ~1,900-file archive. Those are Trilium's, or stay as files. The hub links to them; it does not model them.
+
+### The civic project — the actual calendar landscape
+
+Four feeds touch this one project. This is the concrete case the `write_calendar` / `read_calendars[]` split exists for.
+
+| Feed | Owner | Access | Role in v2 |
+| --- | --- | --- | --- |
+| The project's official calendar | The project | **Google Calendar,** subscribed into Nextcloud as a read-only ICS/webcal feed. Write access deliberately not requested | `read_calendars[]` entry, surfaced by the Nextcloud provider. **Not writable** — see the D9 correction |
+| The operator's Nextcloud calendar | The operator | owned | **The** `write_calendar` for this project; its events carry the project's tag. No dedicated collection — see the D6 second correction |
+| The partner org's event scheduler | The partner org | external | **No ICS feed.** Not a source. Its events are entered by hand on a calendar the operator owns, with the partner org's tag |
+| Google Calendar | The operator | owned | Read-mostly merge, per D3 |
+
+The project's official calendar is currently **empty and unused** — which is convenient rather than a problem. No migration, no existing convention to honor, and the operator gets to define how it is used. It is also a small mirror of the reboot's own framing: the calendar is asleep, not dead.
+
+### The two orgs — do not model the relationship
+
+They are separate organizations and describe themselves as siblings, but the partner org has historically sponsored the civic project and lists it as a committee on its own website. So the relationship is genuinely ambiguous, and it is stated differently depending on audience.
+
+**schedule-mcp should not try to represent that.** It is an org and comms fact, not a scheduling fact, and it belongs in the project's Trilium note where the nuance can be written in prose. Modeling org hierarchy in the scheduler would buy nothing and would force a single answer to a question that honestly has two.
+
+The only query need — "show me everything touching both" — is already served by multi-tagging: an item touching both carries both slugs. That is the whole requirement.
