@@ -2,9 +2,8 @@
 Schedule MCP Server
 ===================
 
-A personal schedule management MCP server that bridges Google Calendar,
-Notion Appointments, and Notion Tasks — letting Claude help you plan,
-organize, and stay on top of your schedule.
+A personal schedule management MCP server for Google Calendar — letting Claude
+help you plan, organize, and stay on top of your schedule.
 
 Setup:
     1. Copy .env.example to .env and fill in your credentials
@@ -13,20 +12,16 @@ Setup:
 
 Usage with Claude:
     - "What does my week look like?"
-    - "Schedule 2 hours for the civic-data project work tomorrow"
+    - "Find me 90 minutes tomorrow for project work"
     - "Do I have any conflicts this week?"
-    - "Add my dentist appointment from Google Calendar to Notion"
 """
 
-import os
 import sys
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 from .tools import (
     register_calendar_tools,
-    register_appointment_tools,
-    register_task_tools,
     register_schedule_tools,
 )
 
@@ -37,20 +32,16 @@ load_dotenv()
 mcp = FastMCP(
     "schedule_mcp",
     instructions=(
-        "This server manages schedule data across Google Calendar and Notion. "
-        "Use gcal_* tools for Google Calendar events, notion_get_appointments / "
-        "notion_create_appointment for Notion Appointments, notion_get_tasks / "
-        "notion_create_task for Notion Tasks, and schedule_* tools for cross-source "
-        "views like week overviews, conflict detection, and task scheduling. "
-        "When creating a work block for a task, always include the Notion task URL "
-        "in the Google Calendar event description."
+        "This server manages schedule data on Google Calendar. "
+        "Use gcal_* tools for individual events, and schedule_* tools for "
+        "synthesized views like week overviews, conflict detection, and work "
+        "blocks. Events marked Free rather than Busy do not consume time: they "
+        "are ignored when finding free slots and when reporting conflicts."
     ),
 )
 
 # Register all tool groups
 register_calendar_tools(mcp)
-register_appointment_tools(mcp)
-register_task_tools(mcp)
 register_schedule_tools(mcp)
 
 

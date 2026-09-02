@@ -122,7 +122,7 @@ def register_calendar_tools(mcp: FastMCP) -> None:
         )
         description: Optional[str] = Field(
             default=None,
-            description="Event description. Use this to include a link to a Notion task when scheduling work time.",
+            description="Event description. Use this to include a link to a task when scheduling work time.",
         )
         location: Optional[str] = Field(
             default=None, description="Location string (address, place name, or 'Remote')."
@@ -139,14 +139,14 @@ def register_calendar_tools(mcp: FastMCP) -> None:
         """
         Create a new Google Calendar event.
 
-        When creating work blocks for Notion tasks, include the task's Notion URL
+        When creating work blocks for tasks, include the task's URL
         in the description so there's a direct link from the calendar event to the task.
 
         Args:
             params.title: Event title.
             params.start: ISO datetime string for start time.
             params.end: ISO datetime string for end time.
-            params.description: Optional description (include Notion task URL here for task blocks).
+            params.description: Optional description (include the task URL here for task blocks).
             params.location: Optional location.
             params.calendar_id: Target calendar (default: primary).
 

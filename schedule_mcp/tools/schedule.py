@@ -1,4 +1,4 @@
-"""Cross-source synthesis tools that combine Google Calendar, Appointments, and Tasks."""
+"""Synthesis tools that work across a date range rather than a single event."""
 
 import json
 from datetime import datetime, timedelta
@@ -9,8 +9,7 @@ import os
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field, ConfigDict
 
-from ..clients.gcal import get_events, find_free_slots
-from ..clients.notion import get_appointments, get_tasks, get_overdue_tasks
+from ..clients.gcal import get_events
 
 def _local_tz() -> str:
     return os.environ.get("LOCAL_TIMEZONE", "America/Los_Angeles")
@@ -40,19 +39,20 @@ def register_schedule_tools(mcp: FastMCP) -> None:
     )
     async def schedule_week_overview(params: WeekOverviewInput) -> str:
         """
-        Get a unified overview of a week: calendar events, Notion appointments,
-        and tasks due that week.
+        Get an overview of a week's calendar events.
 
-        This is the primary 'how does my week look?' tool. It pulls from all
-        three sources and returns a combined view so you can see everything
-        in context — scheduled appointments, work blocks, and upcoming deadlines.
+        This is the primary 'how does my week look?' tool. It returns every
+        event on the calendar for the Monday-to-Sunday week containing the
+        given date.
+
+        Tasks and their due dates are not available in this version; they
+        return once the task backend lands.
 
         Args:
             params.date: Any date in the target week (defaults to current week).
 
         Returns:
-            str: JSON with 'week_range', 'calendar_events', 'appointments',
-                 'tasks_due', and 'overdue_tasks' keys.
+            str: JSON with 'week_range', 'calendar_events' and 'summary' keys.
         """
         try:
             tz = ZoneInfo(_local_tz())
@@ -68,67 +68,18 @@ def register_schedule_tools(mcp: FastMCP) -> None:
             start_str = monday.date().isoformat()
             end_str = sunday.date().isoformat()
 
-            # Fetch from all three sources in parallel would be ideal in a
-            # production server, but sequential is fine for a personal tool
             calendar_events = get_events(start_str, end_str)
-            appointments = get_appointments(start_date=start_str, end_date=end_str)
-            tasks_due = get_tasks(due_before=end_str, due_after=start_str)
-            overdue = get_overdue_tasks()
 
             return json.dumps(
                 {
                     "week_range": {"start": start_str, "end": end_str},
                     "calendar_events": [_slim_event(e) for e in calendar_events],
-                    "appointments": appointments,
-                    "tasks_due_this_week": tasks_due,
-                    "overdue_tasks": overdue,
-                    "summary": {
-                        "event_count": len(calendar_events),
-                        "appointment_count": len(appointments),
-                        "tasks_due_count": len(tasks_due),
-                        "overdue_count": len(overdue),
-                    },
+                    "summary": {"event_count": len(calendar_events)},
                 },
                 indent=2,
             )
         except Exception as e:
             return f"Error building week overview: {e}"
-
-    # ------------------------------------------------------------------
-    # Sync Google Calendar event to Notion
-    # ------------------------------------------------------------------
-
-    class SyncGCalToNotionInput(BaseModel):
-        model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-
-        event_id: str = Field(
-            ..., description="Google Calendar event ID to sync to Notion Appointments."
-        )
-        calendar_id: str = Field(
-            default="primary", description="Calendar containing the event."
-        )
-        appointment_type: str = Field(
-            default="Personal",
-            description="Appointment type to assign in Notion: Medical, Personal, Work, or Other.",
-        )
-        notes: Optional[str] = Field(
-            default=None,
-            description="Additional notes to add to the Notion appointment.",
-        )
-
-    # NOTE: This tool is intentionally not registered here — it requires
-    # both gcal and notion clients to create/update records, which means
-    # the implementation lives in the server.py where both clients are
-    # available. The tool stub is kept here as documentation.
-    #
-    # The sync workflow is:
-    #   1. gcal_get_events → find the event
-    #   2. notion_get_appointment_by_gcal_id → check if already synced
-    #   3. If not found: notion_create_appointment with gcal_event_id
-    #   4. Confirm back to user
-    #
-    # Claude can execute this workflow with the existing primitive tools.
-    # A dedicated tool can be added here once the pattern is validated.
 
     # ------------------------------------------------------------------
     # Schedule task time block
@@ -137,14 +88,11 @@ def register_schedule_tools(mcp: FastMCP) -> None:
     class ScheduleTaskBlockInput(BaseModel):
         model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-        task_notion_id: str = Field(
-            ..., description="Notion ID of the task to schedule time for."
-        )
         task_name: str = Field(
             ..., description="Task name (for the calendar event title)."
         )
         task_url: str = Field(
-            ..., description="Notion URL of the task (to embed in calendar event description)."
+            ..., description="Link to the task (embedded in the calendar event description)."
         )
         start: str = Field(
             ..., description="Start datetime for the work block (ISO string)."
@@ -162,21 +110,19 @@ def register_schedule_tools(mcp: FastMCP) -> None:
     )
     async def schedule_task_block(params: ScheduleTaskBlockInput) -> str:
         """
-        Schedule a focused work block for a Notion task on Google Calendar.
+        Schedule a focused work block for a task on Google Calendar.
 
-        Creates a Google Calendar event with the task name as the title and
-        a link to the Notion task in the description. The task itself is NOT
-        modified — this just blocks time and creates a visible pointer.
+        Creates a Google Calendar event with the task name as the title and a
+        link to the task in the description. The task itself is NOT modified —
+        this just blocks time and creates a visible pointer.
 
         Typical workflow:
-            1. notion_get_tasks → find the task and get its ID and URL
-            2. gcal_find_free_slots → find available time
-            3. schedule_task_block → create the calendar event with Notion link
+            1. gcal_find_free_slots → find available time
+            2. schedule_task_block → create the calendar event with the task link
 
         Args:
-            params.task_notion_id: Notion page ID of the task.
             params.task_name: Task name (used as event title).
-            params.task_url: Notion URL (embedded in event description).
+            params.task_url: Link to the task (embedded in event description).
             params.start/end: ISO datetime strings for the work block.
             params.calendar_id: Target calendar.
 
@@ -186,7 +132,7 @@ def register_schedule_tools(mcp: FastMCP) -> None:
         from ..clients.gcal import create_event
 
         try:
-            description = f"Work block for Notion task:\n{params.task_url}"
+            description = f"Work block for task:\n{params.task_url}"
             event = create_event(
                 title=f"🔨 {params.task_name}",
                 start=params.start,
@@ -198,7 +144,7 @@ def register_schedule_tools(mcp: FastMCP) -> None:
                 {
                     "message": "Work block created on Google Calendar.",
                     "event": _slim_event(event),
-                    "notion_task_url": params.task_url,
+                    "task_url": params.task_url,
                 },
                 indent=2,
             )
