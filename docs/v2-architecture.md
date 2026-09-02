@@ -151,6 +151,8 @@ Three consequences, each cheap now and expensive after records exist:
 2. **Defect #10 moves onto Phase 3's critical path.** Merged means the Google provider reads N calendars across M accounts and merges them — that *is* the multi-calendar read #10 asks for. It stops being an unassigned finding.
 3. **The merge must dedup.** Nextcloud subscriptions to Google calendars **stay**, because they are what makes Nextcloud's own web UI show everything in one place — a merged view inside Claude does nothing for a calendar read anywhere else. The cost is that a calendar reachable through both providers would otherwise be listed twice, so the merge drops duplicates by **`iCalUID`**, which survives the copy into a subscription. Subscribing-only would have made this impossible; merging makes it a rule Phase 3 has to hold.
 
+    **Which copy survives is not arbitrary — keep the writable one.** Under routing, the surviving record is what a later write routes back to, so dropping the writable copy and keeping a read-only mirror produces a record that looks editable and fails on save: at runtime, in a tool call, in front of the user. That is the same failure §4 already argues about for `write_calendar` versus `read_calendars[]`, arriving by a different road. And when *neither* copy is writable — the confirmed case as of 2026-09-01 is exactly this, a doubled calendar that is `reader` on the Google side because its owner is someone else — the merged record must be **marked read-only rather than silently presented as editable**. A read-only event is a fine thing to show; one that lies about it is not.
+
 The provider interface therefore has to support **multiple instances of one provider type**, not one instance per type. That is a shape decision, and it is the reason this is a decision rather than a preference: retrofitting it after `NextcloudProvider` and `GoogleProvider` exist as singletons is a rewrite of the interface, not an addition to it.
 
 ---
@@ -179,8 +181,8 @@ clients/        Thin transport: CalDAV, Google API, ETAPI.
 Task:   id, source, project, name, status, due, url, tags[],
         external_ref
 Event:  id, source, account, project, title, start, end, all_day,
-        busy, status, location, description, url, recurrence,
-        external_ref
+        busy, writable, status, location, description, url,
+        recurrence, external_ref
 Project: slug, display_name, trilium_note_id, task_tag,
          write_calendar, read_calendars[]
 ```
@@ -194,6 +196,8 @@ Project: slug, display_name, trilium_note_id, task_tag,
 The freedom stops at titles. Anywhere a project is named as a *value* — `CATEGORIES` on a VEVENT or VTODO, or a `project` attribute on a Trilium note — it is a string match and must be the slug verbatim, case included.
 
 `source` (`nextcloud` | `google` | `trilium`) is carried on every record so merged views stay debuggable and writes route back to the right provider.
+
+**`writable` says whether a write can go back.** Not every merged event is editable: a calendar shared to the operator as a reader, or reached through a subscription, produces records that can be read and not changed. This is the same argument the paragraph above makes for `write_calendar` and `read_calendars[]`, applied one level down to the individual record — it is carried on the event rather than worked out at write time, because working it out at write time means discovering it *during* the write, which is the failure that argument exists to prevent. It also decides which copy survives the D10 dedup: the writable one.
 
 **`account` names *which instance* of that source** — see D10. `source` alone stopped being enough the moment a second Google account became possible: both records say `google`, and a write has to land on exactly one of them. Keeping the two fields separate rather than folding them into one `google:work` string means "which backend is this" stays answerable without parsing, at the cost of every write path reading both.
 
