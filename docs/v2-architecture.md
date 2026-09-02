@@ -136,6 +136,23 @@ Note the interaction with D6: if a project's own calendar is a read-only subscri
 
 So: **Nextcloud is the system of record for the operator's own time and tasks. Calendars owned by other people or organizations stay where their owner keeps them**, merged in for reading and written to only where a share genuinely exists. Data sovereignty is about your data; someone else's shared calendar is a different thing, and moving it would be the wrong kind of ownership.
 
+
+### D10 — Google is merged in-server: read-write, multi-account, routed not mirrored.
+
+Settled 2026-09-01, resolving §8's oldest open question. The server merges Google in through its own provider. Google calendars are **not** subscribed into Nextcloud as the primary path.
+
+§8 framed the merge option as *read-mostly*. This goes further, deliberately. **A Nextcloud subscription is read-only by construction**, so the subscribe branch would have permanently foreclosed two things the operator wants: writing to a Gmail calendar at all, and adding a second or third Google account as an *addition* rather than a swap. Merging costs more code and a second auth path — the doc's own argument for subscribing — and that cost is accepted for those two capabilities.
+
+**Routing, not mirroring.** "Two-way" here means both directions work through one tool surface: a merged read across every backend, and a write that goes back to the system the record came from. It does **not** mean an event created in Nextcloud is copied into Google and kept in step. No event exists twice by the server's doing, so there is nothing to reconcile and nothing to drift — **D5 and D8 stand, and the `GCal Event ID` apparatus stays deleted.** That apparatus existed in v1 precisely because two systems each held a copy of one appointment; rebuilding it was considered here and rejected.
+
+Three consequences, each cheap now and expensive after records exist:
+
+1. **`account` joins the domain model beside `source`** (§4). `source` stays the backend *type*, so "which kind of thing is this" stays answerable without parsing a string; `account` names the instance. With two Google accounts, `source` alone cannot route a write.
+2. **Defect #10 moves onto Phase 3's critical path.** Merged means the Google provider reads N calendars across M accounts and merges them — that *is* the multi-calendar read #10 asks for. It stops being an unassigned finding.
+3. **The merge must dedup.** Nextcloud subscriptions to Google calendars **stay**, because they are what makes Nextcloud's own web UI show everything in one place — a merged view inside Claude does nothing for a calendar read anywhere else. The cost is that a calendar reachable through both providers would otherwise be listed twice, so the merge drops duplicates by **`iCalUID`**, which survives the copy into a subscription. Subscribing-only would have made this impossible; merging makes it a rule Phase 3 has to hold.
+
+The provider interface therefore has to support **multiple instances of one provider type**, not one instance per type. That is a shape decision, and it is the reason this is a decision rather than a preference: retrofitting it after `NextcloudProvider` and `GoogleProvider` exist as singletons is a rewrite of the interface, not an addition to it.
+
 ---
 
 ## 3. Target architecture
@@ -161,8 +178,8 @@ clients/        Thin transport: CalDAV, Google API, ETAPI.
 ```python
 Task:   id, source, project, name, status, due, url, tags[],
         external_ref
-Event:  id, source, project, title, start, end, all_day, busy,
-        status, location, description, url, recurrence,
+Event:  id, source, account, project, title, start, end, all_day,
+        busy, status, location, description, url, recurrence,
         external_ref
 Project: slug, display_name, trilium_note_id, task_tag,
          write_calendar, read_calendars[]
@@ -177,6 +194,10 @@ Project: slug, display_name, trilium_note_id, task_tag,
 The freedom stops at titles. Anywhere a project is named as a *value* — `CATEGORIES` on a VEVENT or VTODO, or a `project` attribute on a Trilium note — it is a string match and must be the slug verbatim, case included.
 
 `source` (`nextcloud` | `google` | `trilium`) is carried on every record so merged views stay debuggable and writes route back to the right provider.
+
+**`account` names *which instance* of that source** — see D10. `source` alone stopped being enough the moment a second Google account became possible: both records say `google`, and a write has to land on exactly one of them. Keeping the two fields separate rather than folding them into one `google:work` string means "which backend is this" stays answerable without parsing, at the cost of every write path reading both.
+
+It is on `Event` and not on `Task` because tasks have one source today — Nextcloud, per D3 — and inventing a field with one legal value is not future-proofing, it is clutter. Add it to `Task` when a second task-bearing backend appears, which is a schema change worth making then rather than guessing at now.
 
 `all_day` is explicit rather than inferred from whether a datetime parsed — see defect #2.
 
@@ -263,11 +284,14 @@ Then fix the defects that survive: **#1, #2, #3** (free-slot and timezone bugs),
 ### Phase 3 — Provider interface + Nextcloud  `[ME]` then `[CODE]`
 
 - **[ME]** Nextcloud Calendar + Tasks apps installed and reachable; app password issued
-- **[CODE]** `providers/` interface, extract Google behind it
+- **[CODE]** `providers/` interface, **supporting multiple instances of one provider type** (D10) — not one instance per type
+- **[CODE]** extract Google behind it, reading **many calendars across many accounts** (defect #10), deduped by `iCalUID` against what Nextcloud subscribes
 - **[CODE]** `NextcloudProvider` — CalDAV VEVENT + VTODO
+- **[CODE]** `account` on `Event`, and a registry mapping an account label to its token file
+- **[CODE]** `schedule-mcp auth` takes an account label. It currently writes one token file and silently replaces whatever was there; that is fine for one account and wrong for two
 - Tasks return to the server here, on Nextcloud, for the first time since Phase 1
 
-**Gate:** a week overview renders events from Google and Nextcloud merged, plus tasks from Nextcloud.
+**Gate:** a week overview renders events from Google and Nextcloud merged, plus tasks from Nextcloud — **with nothing listed twice**, verified against a calendar that is reachable through both.
 
 ### Phase 4 — Trilium context layer  `[ME]` then `[CODE]`
 
@@ -311,13 +335,13 @@ Found by source reading. All live at `e5a14e0`. None are in the README or any is
 | 8 | `auth/google_auth.py` | Re-auth happens via `flow.run_local_server(port=0)` **inside the credential path**, so a token expiry mid-session tries to open a browser from a stdio MCP server. Re-auth belongs in a separate CLI entry point (`schedule-mcp auth`), never inside a tool call. |
 | 9 | `tools/schedule.py` | `schedule_find_conflicts` compares each event only to the **next one** in sorted order, so an event nested inside a longer one hides every later collision with it. Offsite 09:00–17:00, Standup 10:00–10:30, Clinic 16:00–16:30 reports one overlap where there are two. Found while writing the Phase 0 pin; **taken into Phase 1**, because the same loop was being rewritten for #2 and #3 anyway. |
 
-| 10 | `clients/gcal.py`, `tools/schedule.py` | **Every tool reads one calendar**, defaulting to `primary`. `schedule_week_overview` cannot be pointed at another one at all; `gcal_get_events`, `gcal_find_free_slots` and `schedule_find_conflicts` take a single `calendar_id` and merge nothing. Found 2026-09-01, on the first live call after the re-auth: the account has **9 calendars, 8 of them selected in the UI**, so the week overview shows one ninth of the week and free-slot finding books over anything on the other eight. Not yet assigned to a phase — see §8 on Google's final role, which changes what the fix is. |
+| 10 | `clients/gcal.py`, `tools/schedule.py` | **Every tool reads one calendar**, defaulting to `primary`. `schedule_week_overview` cannot be pointed at another one at all; `gcal_get_events`, `gcal_find_free_slots` and `schedule_find_conflicts` take a single `calendar_id` and merge nothing. Found 2026-09-01, on the first live call after the re-auth: the account has **9 calendars, 8 of them selected in the UI**, so the week overview shows one ninth of the week and free-slot finding books over anything on the other eight. **Assigned to Phase 3** by D10: merging Google in-server *is* the multi-calendar read, so the fix arrives with the provider rather than before it. |
 
 `.env` is correctly gitignored and untracked. No credential exposure found.
 
 Defects 1–3 die naturally in Phase 3 if the Nextcloud free/busy path replaces the hand-rolled slot walker — but they should still be fixed in Phase 1, because Google stays as a merged source and the same code path survives.
 
-**Nine of the ten are closed.** Phase 1 fixed 1, 2, 3, 6, 7, 8 and 9; 4 and 5 were mooted by the deletion, which took the file they lived in. #10 was found afterwards and is open. The table stays as written, because it is the record of what v1 was and the numbers are cited from commit messages and test docstrings.
+**Nine of the ten are closed.** Phase 1 fixed 1, 2, 3, 6, 7, 8 and 9; 4 and 5 were mooted by the deletion, which took the file they lived in. #10 was found afterwards and is open, now scheduled into Phase 3. The table stays as written, because it is the record of what v1 was and the numbers are cited from commit messages and test docstrings.
 
 ---
 
@@ -352,7 +376,7 @@ Every `events_*` and `tasks_*` tool takes an optional `project` filter and an op
 
 ## 8. Open questions
 
-- **Google's role once Nextcloud is live.** Read-mostly merge in the server, or subscribe the Google calendars into Nextcloud so one CalDAV client covers both? The second is less code and one less auth path, but it couples the calendars — and if every Google calendar arrives by subscription, the Google provider has nothing writable left to carry. That is the difference between shipping two calendar providers or one. It also makes `source` report `nextcloud` for records that originate in Google, which is exactly the debuggability that field exists for. Decide before the provider interface is written.
+- ~~**Google's role once Nextcloud is live.**~~ **RESOLVED 2026-09-01 — merged in-server, read-write, multi-account. See D10.** The subscribe branch was rejected because a subscription is read-only, which would have foreclosed writing to a Gmail calendar and made a second Google account a swap rather than an addition. Subscriptions stay for Nextcloud's own UI, so the merge dedups by `iCalUID`.
 - **Where a shared project's events should live.** Tag-only leaves a project's audience unable to see anything the operator creates (D6), and splitting a dedicated collection out later is a move rather than a filter. The trigger is per project: revisit when that project's audience actually needs to read the calendar.
 - **Project registry location.** A gitignored config file to start. Whether it moves into a Trilium note depends on how often the project list actually changes. Revisit after Phase 5.
 - **Trilium scope refinement.** The provider reads one configured subtree and nothing else. Whether that boundary needs to be finer — per-note exclusions inside the subtree, say — is not answerable until the provider exists and the shape of what it needs is visible.

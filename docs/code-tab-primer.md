@@ -60,6 +60,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 | D7 | Tool surface stays fixed and provider-neutral. `project` is a **parameter, not a namespace** — tool count must not grow when a project is added. Renames happen once, in Phase 5. |
 | D8 | Federated, not centralized. The hub owns time and dated commitments; each project's own artifacts stay authoritative for their own domain. |
 | D9 | Org-owned calendars stay with their owner. An org-owned calendar is **not** bridged into Nextcloud — a read-only subscription, or the platform's own sharing, handles it. |
+| D10 | Google is **merged in-server**, read-write and multi-account — not subscribed into Nextcloud. **Routing, not mirroring**: one surface, and a write goes back to the system the record came from. No event exists twice by the server's doing, so D5 and D8 stand. |
 
 ### Things that will look wrong but are not
 
@@ -71,7 +72,8 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 - **Don't rename tools before Phase 5.** Renames break saved prompts and muscle memory; they happen once, together with the provider work.
 - **Don't add per-project tools.** No `<project>_*` tools. See D7.
 - **Don't model the org relationship between the §9 case study's project and its partner org.** It's a comms fact, deliberately kept out of the scheduler.
-- **Don't build a Nextcloud↔Google sync** for an org-owned calendar. See D9.
+- **Don't build a Nextcloud↔Google sync** for an org-owned calendar. See D9. And don't build one for the operator's own calendars either — D10 chose *routing*, where a record is read from and written back to its own backend, over *mirroring*, where a copy lives in both. If you find yourself needing a field to hold the other system's ID for the same event, stop: that is the `GCal Event ID` apparatus D5 deleted, being rebuilt.
+- **The same calendar can legitimately be reachable twice.** Nextcloud keeps subscribing Google calendars so its own web UI shows everything; the server also reads Google directly. That is D10, not a misconfiguration — the merge is what dedups, by `iCalUID`. Don't fix it by removing the subscription.
 
 ---
 
@@ -98,7 +100,7 @@ Do not advance past a red gate.
 | 0 — Safety net | Tests green against unmodified v1, pinning the bugs as they are |
 | 1 — Archive + delete Notion, fix the rest | `v1.0-notion` tagged and pushed **before** the deletion commit; README History section added; ~830 lines gone; defects #1, #2, #3, #6, #7, #8 fixed with visible diffs against Phase 0 tests |
 | 2 — Domain model | Phase 0 tests still green, now against domain objects. Behavior unchanged. Wire formats no longer appear in `tools/`. |
-| 3 — Providers + Nextcloud | Week overview merges Google + Nextcloud events, plus Nextcloud tasks |
+| 3 — Providers + Nextcloud | Week overview merges Google + Nextcloud events, plus Nextcloud tasks, **with nothing listed twice** — verified against a calendar reachable through both |
 | 4 — Trilium | **Blocked on an [ME] design decision** about which notes stay out of AI reach. Do not start the provider before that boundary is settled. |
 | 5 — Project dimension | `project` threaded through every tool and domain object; tools renamed; README and MCP config updated in the same commit |
 | 6 — Cutover | [ME] only |
