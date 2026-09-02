@@ -1,6 +1,6 @@
 # schedule-mcp v2 — Status
 
-**Last updated: 2026-08-31 · Phase 0 complete**
+**Last updated: 2026-09-01 · Phase 1 complete**
 
 > The one place that answers "what's done?" Everything here is volatile by design.
 > `docs/v2-architecture.md` = the plan. `docs/code-tab-primer.md` = how to start cold. **This file = where we are.**
@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- |
 | — | Housekeeping: `.gitattributes` + commit `docs/` | CODE | **done** | `git diff --ignore-cr-at-eol --stat` empty | 2026-08-31 |
 | 0 | Safety net — hand-authored fixtures, pin behavior | CODE | **done** | Tests green against unmodified v1, bugs pinned as-is | 2026-08-31 |
-| 1 | Archive + delete Notion, fix defects | CODE | not started | `v1.0-notion` tagged & pushed; README History added; #1,#2,#3,#6,#7,#8 fixed | |
+| 1 | Archive + delete Notion, fix defects | CODE | **done** — tag **not pushed**, by decision; see `[ME]` list | `v1.0-notion` tagged; README History added; #1,#2,#3,#6,#7,#8 fixed, plus #9 | 2026-09-01 |
 | 2 | Domain model + normalize Google | CODE | not started | Phase 0 tests green against domain objects; no wire formats in `tools/` | |
 | 3 | Provider interface + Nextcloud | ME → CODE | **clear to build** — Nextcloud Calendar + Tasks installed, app password issued 2026-08-31. Only the **gate** waits on the Google re-auth | Week overview merges Google + Nextcloud events, plus Nextcloud tasks | |
 | 4 | Trilium context layer | ME → CODE | **unblocked** 2026-08-31 — ETAPI token issued; scope is the configured Trilium root note and subpages, nothing else | Project home notes readable; task/event → note links work | |
@@ -25,7 +25,7 @@
 | 6 | Cutover | ME | not started | Live data in Nextcloud; Hub write target settled; Google's role settled | |
 
 **Now:** nothing in flight. All work is on branch `v2`, unmerged and unpushed; `main` tracks `origin/main`.
-**Next:** Phase 1 — tag `v1.0-notion` and push it *before* the deletion commit, add the README History section, delete Notion, then fix #1, #2, #3, #6, #7, #8. Fully unblocked.
+**Next:** Phase 2 — add `domain/`, have `clients/gcal.py` return domain objects, and get the wire formats out of `tools/`. Fully unblocked. Phase 1 left `is_busy()` and `parse_event_window()` in `clients/gcal.py` as the seam to pull through, and `_slim_event()` still sits in `tools/schedule.py` waiting to be deleted.
 
 ---
 
@@ -38,6 +38,7 @@ A fresh session cannot see any of this. It is deliberate, not drift.
 | **Backup branches** — `v2-pre-anonymize`, `v2-pre-agnostic`, `main-pre-anonymize` | local refs only | **They contain the real project and organization names.** They exist so the anonymization is reversible. **Never push them.** Delete once the public docs are settled. |
 | **`projects.toml`** | repo root, gitignored | The live project registry. Eight normalized slugs. `projects.example.toml` is its committed schema. |
 | **`docs/*.private.md`** | gitignored | Full-detail copies of the architecture doc and this file — real names, organizations, and the dated decision journal that the public architecture doc no longer carries. |
+| **The `v1.0-notion` tag** | local ref only | Points at `d86b177`, the last commit with the Notion backend intact. **Deliberately unpushed** — see the `[ME]` item. Unlike the backup branches it is safe to push; it is waiting on the `v2` branch, not being hidden. |
 
 **The public docs name no operator, project or organization, and no personal infrastructure.** That is a standing constraint, not a one-time cleanup. If you need a concrete example while working, read the `.private.md` copy — do not put the real name back into the tracked doc.
 
@@ -48,6 +49,7 @@ The operator's. Nothing below is Code's to work around.
 - [ ] **Re-auth Google.** Token expired from disuse (last used 2026-02-17; Google invalidates at six months). Plain re-auth; regular use keeps the clock from running out again. *Blocks any live verification, and **gates Phase 3** — its gate is a week overview merging Google **and** Nextcloud, which cannot render with Google unreachable.*
 - [ ] **Refine the Trilium AI-scoping boundary** *(optional, not blocking)*. First pass settled 2026-08-31: the configured Trilium root note and its subpages, nothing else. Revisit once Phase 4 shows what the provider actually needs to read.
 - [ ] **Retire the out-of-repo copy of this file.** Cowork (or wherever the ticked-box copy lives) should work on `docs/STATUS.md` directly. Live risk until then: syncing that copy in would restore four items removed on 2026-08-31 and drop the decision changes committed the same day. *Blocks nothing; prevents silent loss.*
+- [ ] **Push the `v1.0-notion` tag.** It exists locally on `d86b177`. Pushing it now would publish every commit on `v2` — the Phase 0 suite, these docs — to the public repo ahead of the branch itself, so the push was deferred rather than the tag. Push it whenever `v2` goes up; `git push origin v1.0-notion`. *Blocks nothing. The archive is not at risk — the commit stays in history regardless, and the tag can be recreated with `git tag -a v1.0-notion d86b177` if the local ref is ever lost.*
 - [ ] **Google's final role** — merged in-server, or subscribed into Nextcloud? Less code the second way, but it couples the calendars. *Decide before Phase 3.*
 
 ---
@@ -56,6 +58,7 @@ The operator's. Nothing below is Code's to work around.
 
 Newest first. One line per event; a phase completing, a gate result, or a surprise worth remembering. Anything that changes a *decision* goes in `docs/v2-architecture.md` instead and gets a pointer from here.
 
+- **2026-09-01** — **Phase 1 done.** Notion deleted — 829 lines across `clients/notion.py`, `tools/appointments.py` and `tools/tasks.py` — archived at `v1.0-notion`, with the README History section landing in the deletion commit. Defects #1, #2, #3, #6, #7 and #8 fixed, plus **#9**, which had no phase assigned and came along because the same loop was being rewritten for #2 and #3. The surface is nine tools; `schedule_week_overview` returns calendar events only, as planned, and drops the task keys rather than returning them empty. **Defect #2 was fixed differently than the doc described**, and that is the change worth reading: instead of ignoring all-day events, the server now honors **Free/Busy** — iCalendar `TRANSP`, which Google renders as `transparency` and a CalDAV VEVENT carries directly — so a birthday leaves the day open and a vacation still consumes it. `busy` is now on the Event domain object in architecture §4, and Phase 3 should lift the same predicate onto Nextcloud unchanged. **The tag was not pushed**: the only commit it can sit on is on the unpushed `v2` branch, so pushing it would publish that branch's commits ahead of the branch — deferred to an `[ME]` item rather than done quietly. Suite went 69 → 62 tests, all green, **no xfails left**: the three strict `xfail`s did their job and moved into the suites that cover the same functions, and `tests/test_known_defects.py` and the `zone_matching_host` scaffolding went with them, since both existed only to work around defect #3. Noticed but not touched: `httpx` and `python-dateutil` are declared in `pyproject.toml` and imported nowhere in first-party code — same class as the `pytz` entry in defect #6, which *was* removed, but they were not named in it.
 - **2026-08-31** — **Vocabulary normalized, and given a rule.** Slugs are `^[a-z0-9]+(-[a-z0-9]+)*$` — lowercase, hyphens between words a person would say separately, acronyms and brand names as single tokens. One slug changed shape, before any record carried the old form, which is the only cheap moment to do it. Also answered in §4, since it will be asked again: **Trilium note titles do not need to match the slug** — `trilium_note_id` links by ID, so notes can be titled for humans and renamed freely. The exception is anywhere a project appears as a *value* (`CATEGORIES`, a `project` attribute), which is a verbatim string match.
 - **2026-08-31** — **Project vocabulary grows to eight.** Four slugs added to the four already in use. All eight inherit the settled rules: a Trilium home note under the configured Trilium root note, tag-only on events, no calendar collection. The values themselves live in the untracked registry, not here — see the log entry on moving them out.
 - **2026-08-31** — **Two copies of this file were diverging; the repo copy wins.** The operator had been ticking `[ME]` boxes and reporting the ticks in chat; the repo file meanwhile took six commits of decision changes. Checked every commit that has ever touched `docs/STATUS.md` — **none has ever contained a ticked box**, and the four items removed in `92742f6` were unticked when removed — so the ticks were landing in a copy outside the repo. Settled: this file is authoritative, the operator reports `[ME]` progress in chat, Code makes the edit. Preamble rewritten to say so. Retiring the other copy is now an `[ME]` item, because syncing it in would restore the removed items and drop the corrections.

@@ -161,7 +161,7 @@ clients/        Thin transport: CalDAV, Google API, ETAPI.
 ```python
 Task:   id, source, project, name, status, due, url, tags[],
         external_ref
-Event:  id, source, project, title, start, end, all_day,
+Event:  id, source, project, title, start, end, all_day, busy,
         status, location, description, url, recurrence,
         external_ref
 Project: slug, display_name, trilium_note_id, task_tag,
@@ -179,6 +179,10 @@ The freedom stops at titles. Anywhere a project is named as a *value* — `CATEG
 `source` (`nextcloud` | `google` | `trilium`) is carried on every record so merged views stay debuggable and writes route back to the right provider.
 
 `all_day` is explicit rather than inferred from whether a datetime parsed — see defect #2.
+
+**`busy` is the Free/Busy toggle, and it is not a Google concept.** It is iCalendar's `TRANSP` (RFC 5545 §3.8.2.7), which Google renders as `transparency` and which a CalDAV VEVENT carries directly. Both specs default to `OPAQUE`, and both omit the property when the event is busy — so an absent value means busy, the predicate tests for `transparent` rather than for `opaque`, and it reads identically on both backends. Phase 1 wrote it against Google; Phase 3 should be able to lift it onto Nextcloud unchanged, and CalDAV's `free-busy-query` REPORT honors the same property server-side.
+
+The alternative, considered and rejected in Phase 1, was to have `find_free_slots` skip all-day events outright. That fixes the birthday but breaks the vacation: an all-day event *should* consume the days it spans when the operator marked it Busy. Free/Busy is the distinction the user already made in the calendar UI, so the server reads it rather than guessing from the event's shape. One consequence worth naming: an event whose Free/Busy toggle is wrong now produces a wrong answer, where before the shape alone decided. That is the better failure mode — it is visible and fixable in the calendar, by the person who owns the event.
 
 ---
 
@@ -298,18 +302,20 @@ Found by source reading. All live at `e5a14e0`. None are in the README or any is
 | # | File | Defect |
 |---|---|---|
 | 1 | `clients/gcal.py` | `find_free_slots` emits only **one slot per gap**, anchored at the gap start. An empty day returns a single candidate, not a set of options, despite the plural docstring. |
-| 2 | `clients/gcal.py` | `find_free_slots` treats **all-day events as busy windows spanning the day**. One birthday returns *zero* free slots for that day. High likelihood this has already bitten. |
+| 2 | `clients/gcal.py` | `find_free_slots` treats **all-day events as busy windows spanning the day**. One birthday returns *zero* free slots for that day. High likelihood this has already bitten. **Fixed in Phase 1 by honoring Free/Busy** (`TRANSP` / `transparency`) rather than by skipping all-day events: a birthday is Free and leaves the day open, a vacation is Busy and still consumes it — see §4 on `busy`. The rule covers timed events too, and extends to `schedule_find_conflicts`, where a Free event now produces no overlap, no tight transition and no long-event entry. |
 | 3 | `clients/gcal.py`, `tools/schedule.py` | All-day events parse to **naive** datetimes; `.astimezone(tz)` then assumes *system* local time rather than `LOCAL_TIMEZONE`. Silent skew. |
 | 4 | `clients/notion.py` | `notion.data_sources.query(APPOINTMENTS_DB_ID, ...)` passes a **database** ID where the 2025-09-03 API expects a **data source** ID. Works via compat today; latent break. |
 | 5 | `clients/notion.py` | Real Notion database IDs **hardcoded as fallback defaults** and pushed to a public repo. Not credentials, but identifying metadata. |
 | 6 | several | Cruft: unused `SyncGCalToNotionInput`; `_date_prop(is_datetime=...)` accepted and ignored; `pytz` declared but unused (code uses `zoneinfo`); README says Tasks field `Due` while code queries `Due Date`. |
 | 7 | `auth/google_auth.py` | A dead refresh token surfaces as a raw `invalid_grant: Bad Request` inside a tool response. The one error a personal server is *guaranteed* to hit eventually gets the least useful message. Catch `RefreshError` and return actionable text naming the re-auth command. |
 | 8 | `auth/google_auth.py` | Re-auth happens via `flow.run_local_server(port=0)` **inside the credential path**, so a token expiry mid-session tries to open a browser from a stdio MCP server. Re-auth belongs in a separate CLI entry point (`schedule-mcp auth`), never inside a tool call. |
-| 9 | `tools/schedule.py` | `schedule_find_conflicts` compares each event only to the **next one** in sorted order, so an event nested inside a longer one hides every later collision with it. Offsite 09:00–17:00, Standup 10:00–10:30, Clinic 16:00–16:30 reports one overlap where there are two. Found while writing the Phase 0 pin; not yet assigned to a phase. |
+| 9 | `tools/schedule.py` | `schedule_find_conflicts` compares each event only to the **next one** in sorted order, so an event nested inside a longer one hides every later collision with it. Offsite 09:00–17:00, Standup 10:00–10:30, Clinic 16:00–16:30 reports one overlap where there are two. Found while writing the Phase 0 pin; **taken into Phase 1**, because the same loop was being rewritten for #2 and #3 anyway. |
 
 `.env` is correctly gitignored and untracked. No credential exposure found.
 
 Defects 1–3 die naturally in Phase 3 if the Nextcloud free/busy path replaces the hand-rolled slot walker — but they should still be fixed in Phase 1, because Google stays as a merged source and the same code path survives.
+
+**All nine are now closed.** Phase 1 fixed 1, 2, 3, 6, 7, 8 and 9; 4 and 5 were mooted by the deletion, which took the file they lived in. The table stays as written, because it is the record of what v1 was and the numbers are cited from commit messages and test docstrings.
 
 ---
 
