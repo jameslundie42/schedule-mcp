@@ -74,6 +74,11 @@ schedule-mcp auth
 token. It is a **separate command on purpose**: the server speaks MCP over stdio,
 so a browser window opened from inside a tool call is a prompt nobody is watching.
 
+It reports the account it signed in as, and says when it replaced an existing
+token. There is one token file, so signing in as a second Google account
+**replaces** the first rather than joining it — the alternative to being told is
+noticing later, from a week overview belonging to the wrong person.
+
 Run it once before first use, and again whenever the saved token stops
 refreshing — Google invalidates a refresh token that has gone unused for six
 months. When that happens the tools say so and name this command, rather than

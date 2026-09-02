@@ -16,12 +16,14 @@ with no way to say so.
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 # Scopes required for Google Calendar read/write
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
@@ -146,15 +148,55 @@ def run_auth_flow() -> Path:
     return path
 
 
+def signed_in_account() -> Optional[str]:
+    """The account the saved token belongs to, or None if it cannot be read.
+
+    The primary calendar's ID *is* the account's email address, so this needs
+    no scope beyond the calendar one already granted — no re-consent, no
+    second credential path. It also round-trips the token through the file it
+    was just written to, so a save that did not stick shows up here.
+    """
+    try:
+        return (
+            get_calendar_service()
+            .calendars()
+            .get(calendarId="primary")
+            .execute()
+            .get("id")
+        )
+    except (GoogleAuthError, HttpError, OSError):
+        return None
+
+
 def run_auth_command() -> int:
     """Back ``schedule-mcp auth``. Returns the process exit code."""
+    # There is one token file, so signing in as a second account replaces the
+    # first rather than joining it. Say so, rather than letting the swap be
+    # something you notice later from a half-empty week.
+    replacing = token_path().exists()
+
     try:
         path = run_auth_flow()
     except GoogleAuthError as e:
         print(f"schedule-mcp auth: {e}", file=sys.stderr)
         return 1
 
-    print(f"Signed in. Token saved to {path}.")
+    account = signed_in_account()
+    who = f"as {account}" if account else "(account name unavailable)"
+
+    if replacing:
+        print(f"Signed in {who}, replacing the token that was at {path}.")
+    else:
+        print(f"Signed in {who}. Token saved to {path}.")
+
+    if account is None:
+        print(
+            "The token was saved, but reading the account back failed. That "
+            "usually means the Calendar API is disabled for this Google Cloud "
+            "project, which would fail every tool call too — worth checking "
+            "before you rely on it.",
+            file=sys.stderr,
+        )
     return 0
 
 

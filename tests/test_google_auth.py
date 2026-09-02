@@ -19,12 +19,15 @@ import pytest
 from google.auth.exceptions import RefreshError
 
 from schedule_mcp.auth import google_auth
+from googleapiclient.errors import HttpError
+
 from schedule_mcp.auth.google_auth import (
     AUTH_COMMAND,
     GoogleAuthError,
     get_google_credentials,
     run_auth_command,
     run_auth_flow,
+    signed_in_account,
 )
 
 
@@ -225,3 +228,133 @@ def test_the_auth_command_returns_nonzero_when_it_cannot_sign_in(
 
     assert run_auth_command() == 1
     assert "schedule-mcp auth:" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Which account did I just sign in as?
+# ---------------------------------------------------------------------------
+#
+# There is one token file, so authenticating a second Google account replaces
+# the first rather than joining it. Nothing warns about that, and the symptom
+# is a week overview that quietly belongs to the wrong person -- so the command
+# reports who it signed in as, and says when it replaced something.
+
+
+class FakeCalendars:
+    """Stand-in for the slice of the Calendar API ``signed_in_account`` uses."""
+
+    def __init__(self, result):
+        self._result = result
+
+    def calendars(self):
+        return self
+
+    def get(self, calendarId):
+        assert calendarId == "primary"
+        return self
+
+    def execute(self):
+        if isinstance(self._result, Exception):
+            raise self._result
+        return self._result
+
+
+def _service_returning(monkeypatch, result):
+    monkeypatch.setattr(
+        google_auth, "get_calendar_service", lambda: FakeCalendars(result)
+    )
+
+
+def test_the_account_is_read_from_the_primary_calendar_id(monkeypatch):
+    """The primary calendar's ID is the account's email, so no extra scope."""
+    _service_returning(monkeypatch, {"id": "someone@example.com", "summary": "x"})
+
+    assert signed_in_account() == "someone@example.com"
+
+
+def test_an_unreadable_account_is_none_rather_than_an_exception(monkeypatch):
+    """Auth already succeeded by this point; failing to name the account must
+    not turn a saved token into a failed command."""
+    _service_returning(monkeypatch, GoogleAuthError("no token"))
+
+    assert signed_in_account() is None
+
+
+def test_an_api_error_reading_the_account_is_also_none(monkeypatch):
+    class Response:
+        status = 403
+        reason = "Calendar API has not been used"
+
+    _service_returning(monkeypatch, HttpError(Response(), b"denied"))
+
+    assert signed_in_account() is None
+
+
+def test_the_auth_command_names_the_account(tmp_path, monkeypatch, capsys):
+    _install_fake_flow(tmp_path, monkeypatch)
+    _service_returning(monkeypatch, {"id": "someone@example.com"})
+
+    assert run_auth_command() == 0
+    assert "Signed in as someone@example.com" in capsys.readouterr().out
+
+
+def test_the_auth_command_says_when_it_replaced_a_token(
+    tmp_path, monkeypatch, capsys
+):
+    token = _install_fake_flow(tmp_path, monkeypatch)
+    token.write_text('{"token": "the one being replaced"}')
+    _service_returning(monkeypatch, {"id": "someone@example.com"})
+
+    run_auth_command()
+
+    assert "replacing the token" in capsys.readouterr().out
+
+
+def test_a_first_sign_in_does_not_claim_to_have_replaced_anything(
+    tmp_path, monkeypatch, capsys
+):
+    _install_fake_flow(tmp_path, monkeypatch)
+    _service_returning(monkeypatch, {"id": "someone@example.com"})
+
+    run_auth_command()
+
+    assert "replacing" not in capsys.readouterr().out
+
+
+def test_an_unnameable_account_still_succeeds_but_says_why_it_matters(
+    tmp_path, monkeypatch, capsys
+):
+    _install_fake_flow(tmp_path, monkeypatch)
+    _service_returning(monkeypatch, GoogleAuthError("no token"))
+
+    assert run_auth_command() == 0
+    captured = capsys.readouterr()
+    assert "account name unavailable" in captured.out
+    assert "Calendar API is disabled" in captured.err
+
+
+def _install_fake_flow(tmp_path, monkeypatch):
+    """Point the flow at scratch paths and stub out the browser. Returns the
+    token path."""
+    secrets = tmp_path / "google_credentials.json"
+    secrets.write_text("{}")
+    token = tmp_path / "google_token.json"
+    monkeypatch.setenv("GOOGLE_CREDENTIALS_FILE", str(secrets))
+    monkeypatch.setenv("GOOGLE_TOKEN_FILE", str(token))
+
+    class FakeCreds:
+        @staticmethod
+        def to_json():
+            return '{"token": "fresh"}'
+
+    class FakeFlow:
+        @staticmethod
+        def from_client_secrets_file(path, scopes):
+            return FakeFlow()
+
+        @staticmethod
+        def run_local_server(port):
+            return FakeCreds()
+
+    monkeypatch.setattr(google_auth, "InstalledAppFlow", FakeFlow)
+    return token

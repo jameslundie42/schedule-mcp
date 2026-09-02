@@ -4,6 +4,7 @@ from .google_auth import (
     get_calendar_service,
     run_auth_command,
     run_auth_flow,
+    signed_in_account,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "get_calendar_service",
     "run_auth_command",
     "run_auth_flow",
+    "signed_in_account",
 ]
