@@ -58,21 +58,34 @@ Copy-Item .env.example .env
 ```
 Then edit `.env` with your credentials.
 
-### 4. Install and Run
+### 4. Install and Sign In
 
 ```bash
 # Using uv (recommended)
 uv sync
-uv run schedule-mcp
+uv run schedule-mcp auth
 
 # Or with pip
 pip install -e .
-schedule-mcp
+schedule-mcp auth
 ```
 
-The first run will open a browser window for Google OAuth consent. After that, the token is saved and auto-refreshed.
+`schedule-mcp auth` opens a browser window for Google OAuth consent and saves the
+token. It is a **separate command on purpose**: the server speaks MCP over stdio,
+so a browser window opened from inside a tool call is a prompt nobody is watching.
 
-### 5. Add to Claude MCP Config
+Run it once before first use, and again whenever the saved token stops
+refreshing — Google invalidates a refresh token that has gone unused for six
+months. When that happens the tools say so and name this command, rather than
+returning a bare `invalid_grant: Bad Request`.
+
+### 5. Run
+
+```bash
+uv run schedule-mcp
+```
+
+### 6. Add to Claude MCP Config
 
 Add this to `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), merged into the top-level JSON object alongside any existing keys:
 
@@ -156,10 +169,10 @@ schedule_mcp/
 ├── tests/                     # Behavior-pinning suite; hand-authored fixtures
 └── schedule_mcp/
     ├── __init__.py
-    ├── server.py              # MCP server entry point
+    ├── server.py              # MCP server entry point and the `auth` subcommand
     ├── auth/
     │   ├── __init__.py
-    │   └── google_auth.py     # Google OAuth2 flow
+    │   └── google_auth.py     # Google OAuth2: token refresh, and the consent flow
     ├── clients/
     │   ├── __init__.py
     │   └── gcal.py            # Google Calendar API client

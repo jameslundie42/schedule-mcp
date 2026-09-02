@@ -7,8 +7,9 @@ help you plan, organize, and stay on top of your schedule.
 
 Setup:
     1. Copy .env.example to .env and fill in your credentials
-    2. Run: uv run schedule-mcp (first run opens Google OAuth browser flow)
-    3. Add to your Claude MCP config (see README.md)
+    2. Run: uv run schedule-mcp auth (opens the Google OAuth browser flow)
+    3. Run: uv run schedule-mcp
+    4. Add to your Claude MCP config (see README.md)
 
 Usage with Claude:
     - "What does my week look like?"
@@ -47,6 +48,18 @@ register_schedule_tools(mcp)
 
 def main() -> None:
     """Entry point for the schedule-mcp command."""
+    if len(sys.argv) > 1:
+        if sys.argv[1] == "auth":
+            from .auth import run_auth_command
+
+            raise SystemExit(run_auth_command())
+        print(
+            f"schedule-mcp: unknown argument {sys.argv[1]!r}. Run with no "
+            f"arguments to serve, or `schedule-mcp auth` to sign in to Google.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
     print("schedule-mcp: starting up...", file=sys.stderr)
     try:
         mcp.run()

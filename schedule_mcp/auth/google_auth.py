@@ -1,10 +1,23 @@
-"""Google OAuth2 authentication for Calendar API access."""
+"""Google OAuth2 authentication for Calendar API access.
+
+Two entry points, deliberately separated:
+
+``get_google_credentials`` runs inside tool calls. It loads a saved token and
+refreshes it, and it never opens a browser. When it cannot produce working
+credentials it raises ``GoogleAuthError`` with text naming the command that
+fixes it.
+
+``run_auth_flow`` runs the interactive consent flow, and is reachable only from
+``schedule-mcp auth``. The server speaks MCP over stdio; a browser window
+opened from inside a tool call is a prompt nobody is watching, on a transport
+with no way to say so.
+"""
 
 import os
-import json
+import sys
 from pathlib import Path
-from typing import Optional
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -13,61 +26,136 @@ from googleapiclient.discovery import build
 # Scopes required for Google Calendar read/write
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 
+# Named in every error this module raises, because it is always the fix.
+AUTH_COMMAND = "schedule-mcp auth"
+
+
+class GoogleAuthError(RuntimeError):
+    """Google credentials are missing, unusable, or can no longer be refreshed.
+
+    The message is written to be read by whoever hit it, through whatever tool
+    response it surfaces in, and always names ``AUTH_COMMAND``.
+    """
+
 
 def _resolve_path(path_str: str) -> Path:
     """Expand ~ and resolve the path."""
     return Path(path_str).expanduser().resolve()
 
 
+def token_path() -> Path:
+    return _resolve_path(
+        os.environ.get("GOOGLE_TOKEN_FILE", "~/.schedule_mcp/google_token.json")
+    )
+
+
+def credentials_path() -> Path:
+    return _resolve_path(
+        os.environ.get(
+            "GOOGLE_CREDENTIALS_FILE", "~/.schedule_mcp/google_credentials.json"
+        )
+    )
+
+
+def _save(creds: Credentials, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(creds.to_json())
+
+
 def get_google_credentials() -> Credentials:
     """
-    Load or refresh Google OAuth2 credentials.
+    Load the saved Google OAuth2 credentials, refreshing them if they expired.
 
-    On first run, opens a browser window for the OAuth consent flow and
-    saves the resulting token to GOOGLE_TOKEN_FILE. Subsequent runs load
-    and auto-refresh the saved token.
+    Never opens a browser and never runs the consent flow: this is called from
+    tool bodies, where neither can be answered. Sign in with ``schedule-mcp
+    auth`` instead.
 
     Returns:
         Valid Google OAuth2 Credentials object.
 
     Raises:
-        FileNotFoundError: If GOOGLE_CREDENTIALS_FILE does not exist.
-        EnvironmentError: If required environment variables are missing.
+        GoogleAuthError: If no usable token exists or the refresh was refused.
     """
-    token_path = _resolve_path(
-        os.environ.get("GOOGLE_TOKEN_FILE", "~/.schedule_mcp/google_token.json")
-    )
-    credentials_path = _resolve_path(
-        os.environ.get("GOOGLE_CREDENTIALS_FILE", "~/.schedule_mcp/google_credentials.json")
-    )
+    path = token_path()
 
-    if not credentials_path.exists():
-        raise FileNotFoundError(
-            f"Google credentials file not found at {credentials_path}. "
-            "Download it from Google Cloud Console → APIs & Services → Credentials."
+    if not path.exists():
+        raise GoogleAuthError(
+            f"No Google token found at {path}. "
+            f"Run `{AUTH_COMMAND}` to sign in; it opens a browser once and saves "
+            f"the token there."
         )
 
-    creds: Optional[Credentials] = None
+    try:
+        creds = Credentials.from_authorized_user_file(str(path), SCOPES)
+    except ValueError as e:
+        raise GoogleAuthError(
+            f"The Google token at {path} could not be read ({e}). "
+            f"Run `{AUTH_COMMAND}` to replace it."
+        ) from e
 
-    # Load existing token if present
-    if token_path.exists():
-        creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+    if creds.valid:
+        return creds
 
-    # Refresh or run the OAuth flow if needed
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(credentials_path), SCOPES
-            )
-            creds = flow.run_local_server(port=0)
+    if not (creds.expired and creds.refresh_token):
+        raise GoogleAuthError(
+            f"The Google token at {path} is not valid and carries no refresh "
+            f"token, so it cannot be renewed. Run `{AUTH_COMMAND}` to sign in again."
+        )
 
-        # Save token for future runs
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(creds.to_json())
+    try:
+        creds.refresh(Request())
+    except RefreshError as e:
+        raise GoogleAuthError(
+            f"Google refused to refresh the saved token ({e}). A refresh token "
+            f"that has gone unused for six months is invalidated, and revoking "
+            f"the app's access does the same immediately. "
+            f"Run `{AUTH_COMMAND}` to sign in again."
+        ) from e
 
+    _save(creds, path)
     return creds
+
+
+def run_auth_flow() -> Path:
+    """
+    Run the interactive OAuth consent flow and save the resulting token.
+
+    Opens a browser window, so this belongs to the CLI and must never be
+    reached from a tool call.
+
+    Returns:
+        The path the token was written to.
+
+    Raises:
+        GoogleAuthError: If the OAuth client secrets file is missing.
+    """
+    secrets = credentials_path()
+    if not secrets.exists():
+        raise GoogleAuthError(
+            f"Google credentials file not found at {secrets}. "
+            "Download it from Google Cloud Console, under APIs & Services > "
+            "Credentials, as an OAuth 2.0 Client ID of type Desktop app, and "
+            "save it there (or point GOOGLE_CREDENTIALS_FILE somewhere else)."
+        )
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(secrets), SCOPES)
+    creds = flow.run_local_server(port=0)
+
+    path = token_path()
+    _save(creds, path)
+    return path
+
+
+def run_auth_command() -> int:
+    """Back ``schedule-mcp auth``. Returns the process exit code."""
+    try:
+        path = run_auth_flow()
+    except GoogleAuthError as e:
+        print(f"schedule-mcp auth: {e}", file=sys.stderr)
+        return 1
+
+    print(f"Signed in. Token saved to {path}.")
+    return 0
 
 
 def get_calendar_service():
