@@ -40,6 +40,22 @@ Events as VEVENT, tasks as VTODO, in the same CalDAV service. One auth, one sync
 
 Rejected alternative: tasks in Trilium. Trilium's ETAPI gives notes with attributes; a typed task store built on it means expressing every property as an attribute and every query as attribute search. That is rebuilding Notion's database engine on a note tree.
 
+**Correction, 2026-09-02 — the time half is deferred; the task half is not.** D3 stands as the *destination* and is not reversed. But until the operator's partner has a Nextcloud calendar account on the server, Nextcloud runs as a **read-only aggregator for events** and **Google's primary account is the calendar of record**. Writes for events go to Google.
+
+The split is exact, and worth stating as a rule rather than a mood:
+
+| | Read from | Written to |
+| --- | --- | --- |
+| **Events** | Nextcloud + Google, merged | **Google** (primary account) |
+| **Tasks** | Nextcloud | **Nextcloud** — unchanged |
+
+**Tasks are untouched by this.** They have no other home: Google Tasks was never in scope, has no `CATEGORIES` equivalent to carry `project` under D6, and Notion is deleted. So VTODOs still write to Nextcloud, and Phase 3 still returns tasks to the server as planned. "Read-only aggregator" describes what Nextcloud is for *calendars*, not what it is.
+
+**The trigger is a person, not a date.** The flip back to D3 in full happens when the partner's Nextcloud calendar account exists — tracked as an `[ME]` item in `docs/STATUS.md`. It is written down because the failure mode here is not disagreement, it is drift: an interim arrangement that nobody revisits becomes the architecture by default, and this particular one inverts the data-sovereignty argument that motivates v2 at all. Staying on Google past the trigger should be a decision someone makes, not one that happens.
+
+**What this does not change.** D10 still holds — Google is merged in-server, read-write, multi-account, routed not mirrored — and it is what makes this interim possible at all. Had Google been subscribed into Nextcloud instead, "write events to Google" would have had nowhere to land. D10's dedup rule also simplifies while this holds: *keep the writable copy* resolves to *keep Google* for every doubled calendar the operator owns, because the Nextcloud side is read-only by policy and not merely by subscription.
+
+
 ### D4 — Trilium holds context, not records.
 
 Per-project home notes, meeting notes, research, creative drafts. Linked from tasks and events by URL or attribute. The MCP server *queries* Trilium; it never becomes a second note store.
@@ -291,11 +307,13 @@ Then fix the defects that survive: **#1, #2, #3** (free-slot and timezone bugs),
 - **[CODE]** `providers/` interface, **supporting multiple instances of one provider type** (D10) — not one instance per type
 - **[CODE]** extract Google behind it, reading **many calendars across many accounts** (defect #10), deduped by `iCalUID` against what Nextcloud subscribes
 - **[CODE]** `NextcloudProvider` — CalDAV VEVENT + VTODO
-- **[CODE]** `account` on `Event`, and a registry mapping an account label to its token file
+- **[CODE]** `account` on `Event`, and a registry mapping an account label to its token file. **One account configured, the registry able to take more** — D10 requires the multi-instance shape, and a second account is then config plus one `schedule-mcp auth` run rather than code
 - **[CODE]** `schedule-mcp auth` takes an account label. It currently writes one token file and silently replaces whatever was there; that is fine for one account and wrong for two
+- **[CODE]** **attendee support** — `attendees` on event create/update, and Google's `sendUpdates`. The server cannot invite anyone today, and inviting people is the reason the Gmail calendar is the write target under the D3 correction. It belongs here because it is a Google-API detail that lives inside the provider being written
+- **[CODE]** events write to Google, tasks write to Nextcloud, per the D3 correction
 - Tasks return to the server here, on Nextcloud, for the first time since Phase 1
 
-**Gate:** a week overview renders events from Google and Nextcloud merged, plus tasks from Nextcloud — **with nothing listed twice**, verified against a calendar that is reachable through both.
+**Gate:** a week overview renders events from Google and Nextcloud merged, plus tasks from Nextcloud — **with nothing listed twice**, verified against **two** calendars reachable through both: one the operator owns in Google (the writable copy must win and come back editable) and one they only read (neither copy writable, so the record must come back marked read-only).
 
 ### Phase 4 — Trilium context layer  `[ME]` then `[CODE]`
 
@@ -317,9 +335,10 @@ An allow-list rooted at one subtree is the right shape for this: it fails closed
 
 Much reduced: with Notion deleted there is no data migration and no provider to retire.
 
-- **[ME]** enter live tasks and events into Nextcloud, tagging `project` on the way in
+- **[ME]** enter live tasks into Nextcloud, tagging `project` on the way in. **Events go to Google** for as long as the D3 correction holds
 - **[ME]** settle where events for an audience-bearing project land — a calendar the operator owns carrying that project's tag, or a collection they own and share (§8). A read-only subscription is not an answer, since it cannot be written to
-- Confirm Google's final role — merged in-server, or subscribed into Nextcloud
+- ~~Confirm Google's final role~~ — settled by D10: merged in-server, read-write, multi-account
+- **[ME]** the flip: once the partner's Nextcloud calendar account exists, move the event write target from Google back to Nextcloud and retire the D3 correction — or decide, deliberately, to keep it
 
 ---
 

@@ -53,7 +53,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 | --- | --- |
 | D1 | Modify v1 in place. Not a rewrite. |
 | D2 | One server, multiple providers. **Never** a second MCP server — two servers both exposing "get my events" means the model picks one silently and returns a half-empty week. |
-| D3 | Nextcloud CalDAV is system of record for the operator's time *and* tasks (VEVENT + VTODO). |
+| D3 | Nextcloud CalDAV is system of record for the operator's time *and* tasks (VEVENT + VTODO). **Corrected 2026-09-02:** the *time* half is deferred — Nextcloud is a read-only aggregator for events and **Google's primary account is the write target** until the operator's partner has a Nextcloud calendar account. The *task* half is untouched: VTODOs still write to Nextcloud. |
 | D4 | Trilium holds context and notes only. It never becomes a second record store. |
 | D5 | The v1 appointment/event split **collapses**. CalDAV holds typed metadata natively, so the whole `GCal Event ID` dedup apparatus is deleted, not ported. |
 | D6 | `project` is first-class from day one. Tasks: one list + `CATEGORIES`. Events: a dedicated collection when the project has an audience — CalDAV sharing is collection-level, so a tag can never become a share. |
@@ -73,6 +73,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 - **Don't add per-project tools.** No `<project>_*` tools. See D7.
 - **Don't model the org relationship between the §9 case study's project and its partner org.** It's a comms fact, deliberately kept out of the scheduler.
 - **Don't build a Nextcloud↔Google sync** for an org-owned calendar. See D9. And don't build one for the operator's own calendars either — D10 chose *routing*, where a record is read from and written back to its own backend, over *mirroring*, where a copy lives in both. If you find yourself needing a field to hold the other system's ID for the same event, stop: that is the `GCal Event ID` apparatus D5 deleted, being rebuilt.
+- **Events being written to Google is not a bug.** It looks like a direct contradiction of D3, and it is a deliberate, dated, reversible one — see the correction under D3 in the architecture doc. Nextcloud is a read-only aggregator *for calendars* until the operator's partner has an account on the server. Tasks are unaffected and still write to Nextcloud; don't "fix" the asymmetry by routing tasks to Google.
 - **The same calendar can legitimately be reachable twice.** Nextcloud keeps subscribing Google calendars so its own web UI shows everything; the server also reads Google directly. That is D10, not a misconfiguration — the merge is what dedups, by `iCalUID`. Don't fix it by removing the subscription.
 
 ---
