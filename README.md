@@ -11,6 +11,10 @@ Google Calendar  ←→  Claude (synthesis layer)
 **Key design decisions:**
 - Google Calendar is the source of truth for *time*
 - Work blocks link out to a task by URL in the event description — a pointer, not a sync
+- Free/Busy is honored. An event marked Free — iCalendar `TRANSP:TRANSPARENT`, which
+  Google reports as `"transparency": "transparent"` — does not consume time, so it is
+  skipped when finding free slots and when reporting conflicts. An all-day birthday
+  leaves the day open; an all-day vacation still blocks it
 
 ## Tools
 
@@ -125,9 +129,10 @@ the synthesis logic that has no equivalent elsewhere — using hand-authored
 Google Calendar payloads. Nothing touches the network and no credentials are
 needed.
 
-`tests/test_known_defects.py` holds the behavior of the defects fixed in v2,
-one test per defect number in `docs/v2-architecture.md` §6, so a regression
-names the defect it brought back.
+Tests covering a defect from `docs/v2-architecture.md` §6 say so in their
+docstring — `FIXES DEFECT #1` and so on — so a regression names what it brought
+back. Through Phase 1 those lived apart, as strict `xfail`s asserting behavior
+v1 did not have yet; they moved in beside the rest once the fixes landed.
 
 ## History
 

@@ -9,7 +9,7 @@ import os
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field, ConfigDict
 
-from ..clients.gcal import get_events
+from ..clients.gcal import get_events, is_busy, parse_event_window
 
 def _local_tz() -> str:
     return os.environ.get("LOCAL_TIMEZONE", "America/Los_Angeles")
@@ -174,6 +174,10 @@ def register_schedule_tools(mcp: FastMCP) -> None:
         10 minutes between them (tight transitions), and events longer than 4 hours
         (marathon sessions worth flagging).
 
+        Events marked Free rather than Busy are ignored entirely — a day-long
+        birthday is not a conflict with every meeting on that day, and not a
+        marathon session either.
+
         Args:
             params.start_date: Start of the range to scan.
             params.end_date: End of the range to scan.
@@ -186,17 +190,16 @@ def register_schedule_tools(mcp: FastMCP) -> None:
             tz = ZoneInfo(_local_tz())
             events = get_events(params.start_date, params.end_date, params.calendar_id)
 
-            # Parse events into (start_dt, end_dt, summary) tuples
+            # Parse events into (start_dt, end_dt, summary, id) tuples
             parsed = []
             for ev in events:
-                start_str = ev["start"].get("dateTime") or ev["start"].get("date")
-                end_str = ev["end"].get("dateTime") or ev["end"].get("date")
-                try:
-                    s = datetime.fromisoformat(start_str).astimezone(tz)
-                    e = datetime.fromisoformat(end_str).astimezone(tz)
-                    parsed.append((s, e, ev.get("summary", "(no title)"), ev.get("id")))
-                except ValueError:
+                if not is_busy(ev):
                     continue
+                window = parse_event_window(ev, tz)
+                if window is None:
+                    continue
+                s, e = window
+                parsed.append((s, e, ev.get("summary", "(no title)"), ev.get("id")))
 
             parsed.sort()
 
@@ -214,28 +217,33 @@ def register_schedule_tools(mcp: FastMCP) -> None:
                         "duration_hours": round((e1 - s1).total_seconds() / 3600, 1),
                     })
 
-                if i + 1 >= len(parsed):
-                    continue
-
-                s2, e2, title2, id2 = parsed[i + 1]
-
-                # Check for overlap
-                if s2 < e1:
+                # Compare against every later event that starts before this one
+                # ends, not just the next one. The list is sorted by start, so the
+                # first event starting at or after e1 ends the run -- but an event
+                # nested inside a longer one used to hide every later collision
+                # with that longer one.
+                for s2, e2, title2, id2 in parsed[i + 1:]:
+                    if s2 >= e1:
+                        break
                     overlaps.append({
                         "event_1": title1,
                         "event_2": title2,
                         "overlap_start": s2.isoformat(),
                         "overlap_end": min(e1, e2).isoformat(),
                     })
-                # Check for tight transition (< 10 min gap)
-                elif (s2 - e1).total_seconds() < 600:
-                    tight_transitions.append({
-                        "event_1": title1,
-                        "event_1_end": e1.isoformat(),
-                        "event_2": title2,
-                        "event_2_start": s2.isoformat(),
-                        "gap_minutes": round((s2 - e1).total_seconds() / 60, 1),
-                    })
+
+                # Tight transitions stay a question about consecutive events:
+                # the gap between this event and the one that follows it.
+                if i + 1 < len(parsed):
+                    s2, e2, title2, id2 = parsed[i + 1]
+                    if s2 >= e1 and (s2 - e1).total_seconds() < 600:
+                        tight_transitions.append({
+                            "event_1": title1,
+                            "event_1_end": e1.isoformat(),
+                            "event_2": title2,
+                            "event_2_start": s2.isoformat(),
+                            "gap_minutes": round((s2 - e1).total_seconds() / 60, 1),
+                        })
 
             return json.dumps(
                 {

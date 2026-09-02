@@ -1,17 +1,25 @@
-"""Pin the current behaviour of the ``schedule_find_conflicts`` tool.
+"""Pin the behaviour of the ``schedule_find_conflicts`` tool.
 
-Like the free-slot suite, this records what v1 does today rather than what it
-should do. Boundary conditions are pinned explicitly because the thresholds are
-bare comparisons (``< 600``, ``> 4 * 3600``) that a refactor could flip without
+Boundary conditions are pinned explicitly because the thresholds are bare
+comparisons (``< 600``, ``> 4 * 3600``) that a refactor could flip without
 anything noticing.
+
+Phase 1 changed two things here: the scanner compares every overlapping pair
+rather than only consecutive ones (defect #9), and events marked Free drop out
+of the scan entirely.
 """
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import pytest
-
-from .gcal_fixtures import DAY, all_day_event, malformed_event, stamp, timed_event
+from .gcal_fixtures import (
+    DAY,
+    all_day_event,
+    free_all_day_event,
+    malformed_event,
+    stamp,
+    timed_event,
+)
 from .support import zone_differing_from_host
 
 
@@ -67,13 +75,13 @@ def test_overlapping_events_are_reported_with_the_overlapping_span(conflicts):
     assert result["all_clear"] is False
 
 
-def test_only_adjacent_pairs_are_compared(conflicts):
-    """PINS A DEFECT NOT IN THE ARCHITECTURE DOC'S LIST.
+def test_a_nested_event_does_not_hide_later_collisions(conflicts):
+    """FIXES DEFECT #9.
 
-    The scanner walks the sorted list comparing each event to the *next one
-    only*, so an event nested inside a long one hides every later collision with
-    it. Offsite runs 09:00-17:00 and genuinely overlaps both Standup and Clinic,
-    but only the Standup overlap is reported.
+    v1 compared each event to the *next one only*, so an event nested inside a
+    long one hid every later collision with it. Offsite runs 09:00-17:00 and
+    genuinely overlaps both Standup and Clinic; only the Standup overlap was
+    reported.
     """
     result = conflicts(
         [
@@ -84,7 +92,39 @@ def test_only_adjacent_pairs_are_compared(conflicts):
     )
 
     assert [(o["event_1"], o["event_2"]) for o in result["overlaps"]] == [
-        ("Offsite", "Standup")
+        ("Offsite", "Standup"),
+        ("Offsite", "Clinic"),
+    ]
+
+
+def test_the_scan_stops_at_the_first_event_that_starts_too_late(conflicts):
+    """The list is sorted by start, so once an event begins after this one ends,
+    every later event does too. Three disjoint events report nothing."""
+    result = conflicts(
+        [
+            timed_event("Standup", "09:00", "10:00"),
+            timed_event("Review", "11:00", "12:00"),
+            timed_event("Clinic", "14:00", "15:00"),
+        ]
+    )
+
+    assert result["overlaps"] == []
+    assert result["all_clear"] is True
+
+
+def test_three_way_overlaps_report_every_pair(conflicts):
+    result = conflicts(
+        [
+            timed_event("Offsite", "09:00", "12:00"),
+            timed_event("Standup", "10:00", "13:00"),
+            timed_event("Clinic", "11:00", "14:00"),
+        ]
+    )
+
+    assert [(o["event_1"], o["event_2"]) for o in result["overlaps"]] == [
+        ("Offsite", "Standup"),
+        ("Offsite", "Clinic"),
+        ("Standup", "Clinic"),
     ]
 
 
@@ -209,25 +249,81 @@ def test_an_api_failure_returns_an_error_string_rather_than_raising(conflicts):
 
 
 # ---------------------------------------------------------------------------
-# Defect #3 -- naive all-day parses resolve against the host, not LOCAL_TIMEZONE
+# Defect #3 -- all-day events resolve against LOCAL_TIMEZONE, not the host
 # ---------------------------------------------------------------------------
 
-def test_all_day_events_skew_to_the_host_timezone(conflicts, monkeypatch):
-    """PINS DEFECT #3.
+def test_an_all_day_event_starts_at_midnight_in_the_configured_timezone(
+    conflicts, monkeypatch
+):
+    """FIXES DEFECT #3.
 
-    ``datetime.fromisoformat("2026-02-17")`` is naive, so ``.astimezone(tz)``
-    resolves it against the *host's* zone before converting. With LOCAL_TIMEZONE
-    deliberately set to a different offset, the reported start is no longer
-    midnight -- silently, and with no way for a caller to tell.
+    ``datetime.fromisoformat("2026-02-17")`` is naive, and v1 handed that
+    straight to ``.astimezone(tz)``, which resolves a naive datetime against the
+    *host* zone before converting. The reported start was therefore skewed by
+    the difference between the host and LOCAL_TIMEZONE -- silently, by a
+    different amount on every machine, and with no way for a caller to tell.
+
+    LOCAL_TIMEZONE is deliberately set to a zone the host is not in, so a
+    regression cannot pass by coincidence.
     """
     zone = zone_differing_from_host(datetime.fromisoformat(DAY))
     monkeypatch.setenv("LOCAL_TIMEZONE", zone)
 
-    result = conflicts([all_day_event("Birthday")])
+    result = conflicts([all_day_event("Vacation")])
 
-    reported_start = result["long_events"][0]["start"]
-    midnight = datetime(2026, 2, 17, tzinfo=ZoneInfo(zone)).isoformat()
-
-    assert reported_start != midnight
-    # The span survives the skew intact -- both ends shift by the same amount.
+    assert result["long_events"][0]["start"] == datetime(
+        2026, 2, 17, tzinfo=ZoneInfo(zone)
+    ).isoformat()
     assert result["long_events"][0]["duration_hours"] == 24.0
+
+
+# ---------------------------------------------------------------------------
+# Defect #2 -- Free events are not conflicts
+# ---------------------------------------------------------------------------
+
+def test_a_free_all_day_event_conflicts_with_nothing(conflicts):
+    """A birthday is not an overlap with every meeting on that day, and not a
+    marathon session either, so it leaves no trace in any of the three lists."""
+    result = conflicts(
+        [
+            free_all_day_event("Birthday"),
+            timed_event("Standup", "09:00", "10:00"),
+            timed_event("Clinic", "14:00", "15:00"),
+        ]
+    )
+
+    assert result["overlaps"] == []
+    assert result["tight_transitions"] == []
+    assert result["long_events"] == []
+    assert result["all_clear"] is True
+
+
+def test_a_busy_all_day_event_still_conflicts(conflicts):
+    """The other half: a vacation overlaps the meetings booked inside it."""
+    result = conflicts(
+        [
+            all_day_event("Vacation"),
+            timed_event("Standup", "09:00", "10:00"),
+        ]
+    )
+
+    assert [(o["event_1"], o["event_2"]) for o in result["overlaps"]] == [
+        ("Vacation", "Standup")
+    ]
+    assert [e["event"] for e in result["long_events"]] == ["Vacation"]
+
+
+def test_a_free_timed_event_is_not_a_tight_transition(conflicts):
+    """A Free hold butting up against a real meeting is not a transition to
+    rush between."""
+    result = conflicts(
+        [
+            timed_event(
+                "Tentative hold", "09:00", "10:00", transparency="transparent"
+            ),
+            timed_event("Clinic", "10:05", "11:00"),
+        ]
+    )
+
+    assert result["tight_transitions"] == []
+    assert result["all_clear"] is True

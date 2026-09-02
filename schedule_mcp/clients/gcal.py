@@ -169,6 +169,70 @@ def delete_event(event_id: str, calendar_id: str = DEFAULT_CALENDAR_ID) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Event shape helpers
+#
+# These read Google's wire format. Phase 2 moves them behind the domain model,
+# at which point tools/ stops seeing a Google dict at all -- but both are
+# written to survive that move, because the concepts are not Google's.
+# ---------------------------------------------------------------------------
+
+def is_busy(event: dict) -> bool:
+    """Whether an event consumes time, or is merely marked on the calendar.
+
+    This is iCalendar's TRANSP property (RFC 5545 section 3.8.2.7), which Google
+    renders as ``transparency``. Both specs default to OPAQUE and both omit the
+    property when the event is busy, so an absent value means busy -- which is
+    why the check is against ``transparent`` rather than for ``opaque``.
+
+    An all-day birthday comes back transparent and no longer blocks the day; an
+    all-day vacation comes back opaque and still does. Phase 3 reads the same
+    property off a CalDAV VEVENT, so the rule does not have to be reinvented for
+    Nextcloud.
+    """
+    return event.get("transparency", "opaque") != "transparent"
+
+
+def parse_event_window(event: dict, tz: ZoneInfo) -> Optional[tuple[datetime, datetime]]:
+    """The (start, end) of an event as datetimes in ``tz``, or None if it will not parse.
+
+    Google reports timed events with an explicit offset and all-day events as a
+    bare date. A bare date parses to a *naive* datetime, and handing that to
+    ``.astimezone()`` resolves it against whatever zone the host is in rather
+    than against LOCAL_TIMEZONE -- so an all-day event silently started at the
+    wrong instant, and by a different amount on every machine. Attaching ``tz``
+    before converting is the fix.
+    """
+    start_str = event.get("start", {}).get("dateTime") or event.get("start", {}).get("date")
+    end_str = event.get("end", {}).get("dateTime") or event.get("end", {}).get("date")
+    if not start_str or not end_str:
+        return None
+    try:
+        return _in_zone(start_str, tz), _in_zone(end_str, tz)
+    except ValueError:
+        return None
+
+
+def _in_zone(value: str, tz: ZoneInfo) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=tz)
+    return parsed.astimezone(tz)
+
+
+def busy_windows(events: list[dict], tz: ZoneInfo) -> list[tuple[datetime, datetime]]:
+    """The time-consuming windows in ``events``, sorted, skipping what will not parse."""
+    windows = []
+    for event in events:
+        if not is_busy(event):
+            continue
+        window = parse_event_window(event, tz)
+        if window is not None:
+            windows.append(window)
+    windows.sort()
+    return windows
+
+
+# ---------------------------------------------------------------------------
 # Free slot finder
 # ---------------------------------------------------------------------------
 
@@ -181,6 +245,13 @@ def find_free_slots(
 ) -> list[dict]:
     """
     Find free time slots of at least `duration_minutes` on the given date.
+
+    Every gap is offered as a run of back-to-back slots rather than a single
+    candidate anchored at the gap's start, so a wide-open day returns the set of
+    options its docstring has always promised. Slots do not overlap each other:
+    a five-hour gap at 60 minutes offers five slots, not one per quarter hour.
+
+    Events marked Free do not consume time -- see ``is_busy``.
 
     Args:
         date: ISO date string (e.g. '2026-02-17').
@@ -200,39 +271,31 @@ def find_free_slots(
         hour=latest_hour, minute=0, second=0, tzinfo=tz
     )
 
-    events = get_events(date, date, calendar_id)
+    busy = busy_windows(get_events(date, date, calendar_id), tz)
 
-    # Build list of busy windows
-    busy: list[tuple[datetime, datetime]] = []
-    for ev in events:
-        start_str = ev["start"].get("dateTime") or ev["start"].get("date")
-        end_str = ev["end"].get("dateTime") or ev["end"].get("date")
-        try:
-            s = datetime.fromisoformat(start_str).astimezone(tz)
-            e = datetime.fromisoformat(end_str).astimezone(tz)
-            busy.append((s, e))
-        except ValueError:
-            continue
-
-    busy.sort()
-
-    # Walk the day and find gaps
-    free_slots = []
+    free_slots: list[dict] = []
     cursor = day_start
     slot_delta = timedelta(minutes=duration_minutes)
 
-    for (busy_start, busy_end) in busy:
-        if cursor + slot_delta <= busy_start:
-            free_slots.append(
-                {"start": cursor.isoformat(), "end": (cursor + slot_delta).isoformat()}
-            )
+    for busy_start, busy_end in busy:
+        free_slots.extend(_slots_between(cursor, min(busy_start, day_end), slot_delta))
         if busy_end > cursor:
             cursor = busy_end
 
-    # Check remaining time after last event
-    if cursor + slot_delta <= day_end:
-        free_slots.append(
-            {"start": cursor.isoformat(), "end": (cursor + slot_delta).isoformat()}
-        )
+    free_slots.extend(_slots_between(cursor, day_end, slot_delta))
 
     return free_slots
+
+
+def _slots_between(
+    gap_start: datetime, gap_end: datetime, slot_delta: timedelta
+) -> list[dict]:
+    """Fill a gap with consecutive non-overlapping slots, discarding the remainder."""
+    slots = []
+    cursor = gap_start
+    while cursor + slot_delta <= gap_end:
+        slots.append(
+            {"start": cursor.isoformat(), "end": (cursor + slot_delta).isoformat()}
+        )
+        cursor += slot_delta
+    return slots

@@ -2,30 +2,25 @@
 
 import asyncio
 from datetime import datetime, timedelta
-from typing import Optional
-from zoneinfo import ZoneInfo, available_timezones
-
-import pytest
+from zoneinfo import ZoneInfo
 
 # ---------------------------------------------------------------------------
 # Timezone selection
 # ---------------------------------------------------------------------------
 #
-# v1 parses an all-day event with datetime.fromisoformat("2026-02-17"), which
-# yields a *naive* datetime, and then calls .astimezone(tz) on it. Python
-# resolves a naive datetime against the **host's** timezone, not against
-# LOCAL_TIMEZONE. That is defect #3, and it means every all-day code path
-# behaves differently depending on which machine runs the suite.
+# Phase 0 needed two of these. v1 parsed an all-day event with
+# datetime.fromisoformat("2026-02-17"), which yields a *naive* datetime, and
+# handed that to .astimezone(tz) -- which resolves a naive datetime against the
+# host timezone rather than against LOCAL_TIMEZONE. That was defect #3, and it
+# meant every all-day code path behaved differently depending on which machine
+# ran the suite, so the tests had to pick LOCAL_TIMEZONE relative to the host:
+# a matching zone to zero the skew out, or a differing one to observe it.
 #
-# Rather than let that make the tests flaky, the helpers below choose
-# LOCAL_TIMEZONE relative to the host at run time:
-#
-#   zone_matching_host      -- skew is zero, so a test sees defect #2 alone
-#   zone_differing_from_host -- skew is always non-zero, so #3 is observable
-#
-# Tests that involve only timed events need neither: Google returns those with
-# an explicit UTC offset, so they parse to aware datetimes and the host cannot
-# influence the result.
+# Phase 1 fixed the parse, so all-day expectations are now literal on every
+# machine and the matching-zone helper has no callers left. The differing-zone
+# helper stays, because proving the fix means asserting that a zone the host is
+# *not* in still produces midnight -- an assertion that would pass by accident
+# against a host-relative parse if the zones happened to agree.
 
 
 def host_utcoffset(naive: datetime) -> timedelta:
@@ -33,39 +28,13 @@ def host_utcoffset(naive: datetime) -> timedelta:
     return naive.astimezone().utcoffset()
 
 
-def zone_matching_host(naive: datetime) -> str:
-    """A LOCAL_TIMEZONE value whose offset equals the host's at ``naive``."""
-    offset = host_utcoffset(naive)
-    fixed = _fixed_offset_zone(offset)
-    if fixed is not None:
-        return fixed
-    for candidate in sorted(available_timezones()):
-        if naive.replace(tzinfo=ZoneInfo(candidate)).utcoffset() == offset:
-            return candidate
-    pytest.skip(f"no zone in the tz database matches the host offset {offset}")
-
-
 def zone_differing_from_host(naive: datetime) -> str:
-    """A LOCAL_TIMEZONE value whose offset differs from the host's at ``naive``."""
+    """A LOCAL_TIMEZONE value whose offset differs from the host at ``naive``."""
     offset = host_utcoffset(naive)
     for candidate in ("UTC", "Etc/GMT-9", "Etc/GMT+5"):
         if naive.replace(tzinfo=ZoneInfo(candidate)).utcoffset() != offset:
             return candidate
     raise AssertionError("unreachable: those candidates span three distinct offsets")
-
-
-def _fixed_offset_zone(offset: timedelta) -> Optional[str]:
-    """Name of the DST-free ``Etc/*`` zone for a whole-hour offset, if one exists."""
-    seconds = offset.total_seconds()
-    if seconds % 3600:
-        return None
-    hours = int(seconds // 3600)
-    if hours == 0:
-        return "UTC"
-    if not -12 <= hours <= 14:
-        return None
-    # The POSIX sign convention is inverted: Etc/GMT+7 is UTC-07:00.
-    return f"Etc/GMT{-hours:+d}"
 
 
 # ---------------------------------------------------------------------------
