@@ -311,11 +311,13 @@ Found by source reading. All live at `e5a14e0`. None are in the README or any is
 | 8 | `auth/google_auth.py` | Re-auth happens via `flow.run_local_server(port=0)` **inside the credential path**, so a token expiry mid-session tries to open a browser from a stdio MCP server. Re-auth belongs in a separate CLI entry point (`schedule-mcp auth`), never inside a tool call. |
 | 9 | `tools/schedule.py` | `schedule_find_conflicts` compares each event only to the **next one** in sorted order, so an event nested inside a longer one hides every later collision with it. Offsite 09:00–17:00, Standup 10:00–10:30, Clinic 16:00–16:30 reports one overlap where there are two. Found while writing the Phase 0 pin; **taken into Phase 1**, because the same loop was being rewritten for #2 and #3 anyway. |
 
+| 10 | `clients/gcal.py`, `tools/schedule.py` | **Every tool reads one calendar**, defaulting to `primary`. `schedule_week_overview` cannot be pointed at another one at all; `gcal_get_events`, `gcal_find_free_slots` and `schedule_find_conflicts` take a single `calendar_id` and merge nothing. Found 2026-09-01, on the first live call after the re-auth: the account has **9 calendars, 8 of them selected in the UI**, so the week overview shows one ninth of the week and free-slot finding books over anything on the other eight. Not yet assigned to a phase — see §8 on Google's final role, which changes what the fix is. |
+
 `.env` is correctly gitignored and untracked. No credential exposure found.
 
 Defects 1–3 die naturally in Phase 3 if the Nextcloud free/busy path replaces the hand-rolled slot walker — but they should still be fixed in Phase 1, because Google stays as a merged source and the same code path survives.
 
-**All nine are now closed.** Phase 1 fixed 1, 2, 3, 6, 7, 8 and 9; 4 and 5 were mooted by the deletion, which took the file they lived in. The table stays as written, because it is the record of what v1 was and the numbers are cited from commit messages and test docstrings.
+**Nine of the ten are closed.** Phase 1 fixed 1, 2, 3, 6, 7, 8 and 9; 4 and 5 were mooted by the deletion, which took the file they lived in. #10 was found afterwards and is open. The table stays as written, because it is the record of what v1 was and the numbers are cited from commit messages and test docstrings.
 
 ---
 
