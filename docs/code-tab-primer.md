@@ -1,6 +1,6 @@
 # schedule-mcp v2 — Primer for the Claude Code tab
 
-**v1.0 · 2026-08-30 · baseline commit `e5a14e0`**
+**v1.1 · 2026-09-01 · baseline commit `e5a14e0`**
 
 > Re-orientation document. **Starting cold? Read this file, then `docs/STATUS.md`, then `docs/v2-architecture.md`.** That is enough to begin without re-crawling the repo. Everything below is settled unless it says otherwise.
 >
@@ -25,7 +25,9 @@
 
 - **[CODE] — you.** Git-tracked work in this repo: code, config, tests, refactors, commits.
 - **[ME] — the operator.** Credentials, installs, licensing, account setup, anything needing personal judgment.
-- **[COWORK] — the Cowork tab.** Planning, tracking, research, documentation, recurring reviews. It wrote `docs/v2-architecture.md` and this file.
+- **[COWORK] — the Cowork tab.** Big-picture planning and research. It wrote `docs/v2-architecture.md` and this file.
+
+**All three docs are now Code's to edit.** Settled 2026-09-01: the operator works faster in Code, so Code updates `docs/STATUS.md`, `docs/v2-architecture.md` and this primer in the same commit as the work that changed them, rather than leaving a doc knowingly stale until a Cowork turn. Cowork keeps the big-picture planning. The rule that survives unchanged is *when*: a doc that disagrees with the code is worse than no doc, so the edit ships with the change, never after it.
 
 **Do not attempt [ME] items.** If you're blocked on one, say so and stop rather than working around it.
 
@@ -33,9 +35,9 @@
 
 ## Start here
 
-**Housekeeping and Phase 0 are done.** Both landed on branch `v2`, which is unmerged and unpushed; `main` tracks `origin/main`. `.gitattributes` is in place and the test suite exists — `uv run pytest` should show 66 passed, 3 xfailed before you change anything.
+**Housekeeping and Phases 0 and 1 are done.** All of it landed on branch `v2`, which is unmerged and unpushed; `main` tracks `origin/main`. `uv run pytest` should be green before you change anything — check `docs/STATUS.md` for the count, which moves every phase and is not worth pinning here.
 
-**Phases 1 and 2 are fully unblocked.** Every outstanding [ME] item gates Phase 3 or later.
+**Phase 2 is fully unblocked.** Every outstanding [ME] item gates Phase 3 or later.
 
 **Read `docs/STATUS.md` §"Local state that is not in git" before touching anything.** Three backup branches hold the pre-anonymization docs with real names in them; they must never be pushed.
 
@@ -61,11 +63,11 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 
 ### Things that will look wrong but are not
 
-- **The Notion code is being deleted, not fixed.** Don't repair `data_sources.query` or extract the hardcoded database IDs into config. The file goes. **But tag `v1.0-notion` first and add the README History section** — see architecture §5 Phase 1 for the exact commands and text. Archiving is a required step; the point is that nothing is erased, only moved out of `HEAD`.
-- **Don't preserve Notion as a dormant connector.** It was considered and rejected: the account is deleted, so nothing can authenticate, and eight dead tools in the surface means the model calls one and burns a turn on an auth error. The tag is the archive.
+- **The Notion code is gone, and should stay gone.** Deleted in Phase 1 and archived at the `v1.0-notion` tag; `git checkout v1.0-notion` reads it. Don't resurrect it, and don't preserve it as a dormant connector — that was considered and rejected, because the account is deleted so nothing can authenticate, and eight dead tools in the surface means the model calls one and burns a turn on an auth error. The tag is the archive. **The tag is local-only and unpushed on purpose** — see `docs/STATUS.md`.
 - **Don't name a project, organization or person in a tracked doc.** The public docs are deliberately agnostic so someone else can use this code; the real names live in gitignored `*.private.md` copies and in `projects.toml`. Reading those is fine. Copying a name back into a tracked file undoes a deliberate decision.
 - **Don't fork the repo.** Also considered and rejected — a fork is the greenfield option in disguise, and `schedule_mcp` is already a backend-neutral name.
-- **`schedule_week_overview` gets worse before it gets better.** After Phase 1 it returns calendar events only. Tasks come back in Phase 3, on Nextcloud. This is intended.
+- **`schedule_week_overview` returns calendar events only.** It got worse in Phase 1 on purpose; tasks come back in Phase 3, on Nextcloud. It drops the task keys rather than returning them empty, because an empty `overdue_tasks` reads as "nothing overdue" instead of "not implemented". Don't add them back as stubs.
+- **An all-day event can still consume the whole day.** That is not defect #2 coming back. Phase 1 fixed #2 by honoring Free/Busy — iCalendar `TRANSP`, which Google renders as `transparency` — so a Free birthday leaves the day open and a Busy vacation still blocks it. Absent means Busy in both specs, so the predicate tests for `transparent` rather than for `opaque`. Don't "simplify" it into skipping all-day events: that fixes the birthday by breaking the vacation. Architecture §4, under `busy`.
 - **Don't rename tools before Phase 5.** Renames break saved prompts and muscle memory; they happen once, together with the provider work.
 - **Don't add per-project tools.** No `<project>_*` tools. See D7.
 - **Don't model the org relationship between the §9 case study's project and its partner org.** It's a comms fact, deliberately kept out of the scheduler.
@@ -77,8 +79,8 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 
 | | |
 | --- | --- |
-| **No tests exist** | Phase 0 is not optional. The free-slot and conflict logic is the whole reason v1 is being kept rather than rewritten, and nothing currently protects it. |
-| **Google is unreachable** | Refresh token expired (unused since 2026-02-17; Google invalidates at six months). Re-auth is an [ME] item. **Hand-author fixtures instead of recording live ones** — deterministic, no personal data, committable. |
+| **The suite is the spec** | The free-slot and conflict logic is the whole reason v1 was kept rather than rewritten, and the suite is all that protects it. Tests covering a numbered defect from architecture §6 say `FIXES DEFECT #n` in the docstring. If a change makes one fail, the question is which behavior is right — not how to make the test pass. |
+| **Google is unreachable** | Refresh token expired (unused since 2026-02-17; Google invalidates at six months). Re-auth is an [ME] item: `uv run schedule-mcp auth`. **Hand-author fixtures instead of recording live ones** — deterministic, no personal data, committable. That stays true after re-auth. |
 | **Notion no longer exists** | The account is deleted. No fixtures, no migration, no fallback. Anything Notion-shaped is dead code. |
 | **`.env` holds real secrets** | Correctly gitignored and untracked — keep it that way. Never print its contents, never commit it. |
 | **The repo is public** | Real Notion database IDs are in the committed history. They are identifiers, not credentials, and Notion is gone — stop shipping them, but do **not** rewrite history over them. |
