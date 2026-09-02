@@ -33,14 +33,13 @@
 
 ## Start here
 
-**Phases 0-2 are fully unblocked.** Every outstanding [ME] item gates Phase 3 or later, so there is nothing to wait for.
+**Housekeeping and Phase 0 are done.** Both landed on branch `v2`, which is unmerged and unpushed; `main` tracks `origin/main`. `.gitattributes` is in place and the test suite exists — `uv run pytest` should show 66 passed, 3 xfailed before you change anything.
 
-Before the first phase, two pieces of housekeeping:
+**Phases 1 and 2 are fully unblocked.** Every outstanding [ME] item gates Phase 3 or later.
 
-1. **Add `.gitattributes` with `* text=auto eol=lf` and normalize.** The repo has none, so CRLF churn currently shows `LICENSE` and two `__init__.py` files as modified with 339 identical-text line flips. Left alone, every diff in this refactor is noise. Confirm with `git diff --ignore-cr-at-eol --stat` returning empty.
-2. **Commit `docs/`.** Both planning docs are untracked. Land them first so the branch has its own map.
+**Read `docs/STATUS.md` §"Local state that is not in git" before touching anything.** Three backup branches hold the pre-anonymization docs with real names in them; they must never be pushed.
 
-Then branch off `main` and work the phases in `docs/v2-architecture.md` §5 — but check `docs/STATUS.md` first, since it, not this file, says what has actually been finished.
+Work the phases in `docs/v2-architecture.md` §5 on `v2` — but check `docs/STATUS.md` first, since it, not this file, says what has actually been finished.
 
 ---
 
@@ -64,6 +63,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 
 - **The Notion code is being deleted, not fixed.** Don't repair `data_sources.query` or extract the hardcoded database IDs into config. The file goes. **But tag `v1.0-notion` first and add the README History section** — see architecture §5 Phase 1 for the exact commands and text. Archiving is a required step; the point is that nothing is erased, only moved out of `HEAD`.
 - **Don't preserve Notion as a dormant connector.** It was considered and rejected: the account is deleted, so nothing can authenticate, and eight dead tools in the surface means the model calls one and burns a turn on an auth error. The tag is the archive.
+- **Don't name a project, organization or person in a tracked doc.** The public docs are deliberately agnostic so someone else can use this code; the real names live in gitignored `*.private.md` copies and in `projects.toml`. Reading those is fine. Copying a name back into a tracked file undoes a deliberate decision.
 - **Don't fork the repo.** Also considered and rejected — a fork is the greenfield option in disguise, and `schedule_mcp` is already a backend-neutral name.
 - **`schedule_week_overview` gets worse before it gets better.** After Phase 1 it returns calendar events only. Tasks come back in Phase 3, on Nextcloud. This is intended.
 - **Don't rename tools before Phase 5.** Renames break saved prompts and muscle memory; they happen once, together with the provider work.

@@ -24,10 +24,22 @@
 | 5 | Project dimension + tool rename | CODE | not started | `project` threaded through; tools renamed; README + MCP config updated same commit | |
 | 6 | Cutover | ME | not started | Live data in Nextcloud; Hub write target settled; Google's role settled | |
 
-**Now:** nothing in flight. Housekeeping is on `main`; Phase 0 is on branch `v2`, unmerged.
+**Now:** nothing in flight. All work is on branch `v2`, unmerged and unpushed; `main` tracks `origin/main`.
 **Next:** Phase 1 — tag `v1.0-notion` and push it *before* the deletion commit, add the README History section, delete Notion, then fix #1, #2, #3, #6, #7, #8. Fully unblocked.
 
 ---
+
+## Local state that is not in git
+
+A fresh session cannot see any of this. It is deliberate, not drift.
+
+| What | Where | Why it matters |
+| --- | --- | --- |
+| **Backup branches** — `v2-pre-anonymize`, `v2-pre-agnostic`, `main-pre-anonymize` | local refs only | **They contain the real project and organization names.** They exist so the anonymization is reversible. **Never push them.** Delete once the public docs are settled. |
+| **`projects.toml`** | repo root, gitignored | The live project registry. Eight normalized slugs. `projects.example.toml` is its committed schema. |
+| **`docs/*.private.md`** | gitignored | Full-detail copies of the architecture doc and this file — real names, organizations, and the dated decision journal that the public architecture doc no longer carries. |
+
+**The public docs name no operator, project or organization, and no personal infrastructure.** That is a standing constraint, not a one-time cleanup. If you need a concrete example while working, read the `.private.md` copy — do not put the real name back into the tracked doc.
 
 ## Open `[ME]` items
 
