@@ -73,6 +73,8 @@ class Hub:
             for attr in ("_calendars", "_collections", "_organizer"):
                 if hasattr(p, attr):
                     setattr(p, attr, None)
+            if hasattr(p, "forget_credentials"):
+                p.forget_credentials()  # picks up a re-signed-in Google token
             if hasattr(p, "_meta"):
                 p._meta = {}
                 p._in_scope = {p.root: True}

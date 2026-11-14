@@ -75,3 +75,31 @@ def test_a_reader_calendar_yields_read_only_events():
 
     assert event.writable is False
     assert event.to_dict()["writable"] is False
+
+
+def test_an_expired_token_is_a_warning_naming_the_fix_and_is_re_read_next_time():
+    """The weekly re-sign-in must not need a server restart.
+
+    Google's library raises its own RefreshError from inside a call when the
+    cached credentials can no longer refresh. That must surface as text naming
+    the command, and drop the cached client so the replaced token file is read
+    on the next call.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from google.auth.exceptions import RefreshError
+
+    class Expired(FakeGoogleTransport):
+        def events(self, *args, **kwargs):
+            raise RefreshError("invalid_grant: Token has been expired or revoked.")
+
+    transport = Expired([])
+    transport._service = object()  # a cached client, as GoogleTransport holds
+    provider = GoogleProvider(transport=transport)
+    now = datetime.now(timezone.utc)
+
+    fetch = provider.events(now, now + timedelta(days=1))
+
+    assert fetch.items == []
+    assert "schedule-mcp auth" in fetch.warnings[0]
+    assert transport._service is None

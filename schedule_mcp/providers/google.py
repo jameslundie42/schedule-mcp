@@ -14,7 +14,9 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Callable, Optional
 
-from ..auth.google_auth import GoogleAuthError
+from google.auth.exceptions import RefreshError
+
+from ..auth.google_auth import GoogleAuthError, auth_command
 from ..clients.gcal import GoogleTransport, HttpError, describe_http_error
 from ..config import local_tz
 from ..domain import Attendee, Calendar, Event
@@ -195,9 +197,23 @@ class GoogleProvider:
         try:
             return fn()
         except GoogleAuthError as e:
+            self.forget_credentials()
             raise ProviderError(str(e)) from e
+        except RefreshError as e:
+            # The cached credentials expired mid-session and Google refused the
+            # refresh. Drop them, so a token file replaced since (the weekly
+            # re-sign-in) is read on the next call without a restart.
+            self.forget_credentials()
+            raise ProviderError(
+                f"Google refused to refresh the saved token ({e}). Run "
+                f"`{auth_command(getattr(self.transport, "label", None))}` to sign in again; the server "
+                "picks the new token up on its next Google call.") from e
         except HttpError as e:
             raise ProviderError(describe_http_error(e)) from e
+
+    def forget_credentials(self) -> None:
+        """Rebuild the API client, re-reading the token file, on the next call."""
+        self.transport._service = None
 
     def normalize(self, item: dict, cal: Calendar) -> Optional[Event]:
         """One Google ``events`` resource as a domain Event.
