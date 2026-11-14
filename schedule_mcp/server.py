@@ -8,7 +8,7 @@ TriliumNext (project notes): a merged week, routed writes, project context.
 Commands:
     schedule-mcp                 serve over stdio (Claude Desktop / Claude Code)
     schedule-mcp serve-http      serve over streamable HTTP with OAuth (hosted)
-    schedule-mcp check           report which backends answer, then exit
+    schedule-mcp check [--calendars]  report which backends answer (and list calendars)
     schedule-mcp auth [account]  sign a Google account in (opens a browser)
     schedule-mcp oauth-setup     make the owner password hash and TOTP secret
     schedule-mcp oauth-revoke    sign every client out of the hosted server
@@ -91,7 +91,7 @@ def create_server(http: bool = False) -> FastMCP:
     return mcp
 
 
-def _check() -> int:
+def _check(list_calendars: bool = False) -> int:
     """Print one line per backend: what answered, and what did not."""
     from datetime import datetime, timedelta
 
@@ -111,6 +111,12 @@ def _check() -> int:
             wr = sum(1 for c in cals if c.writable)
             print(f"OK    {account} ({provider.source}): {len(cals)} calendars, "
                   f"{sel} selected, {wr} writable")
+            if list_calendars:
+                for c in sorted(cals, key=lambda c: c.ref):
+                    flags = ",".join(f for f, on in (
+                        ("writable", c.writable), ("selected", c.selected), ("tasks", c.has_tasks),
+                        ("subscription", c.subscription), ("primary", c.primary)) if on)
+                    print(f"        {c.ref}  ({c.name})  [{flags}]")
         except ProviderError as e:
             print(f"FAIL  {account} ({provider.source}): {e}")
             failed = True
@@ -207,7 +213,7 @@ def main() -> None:
 
         raise SystemExit(run_auth_command(args[1] if len(args) > 1 else None))
     if cmd == "check":
-        raise SystemExit(_check())
+        raise SystemExit(_check(list_calendars="--calendars" in args))
     if cmd == "oauth-setup":
         raise SystemExit(_oauth_setup())
     if cmd == "oauth-revoke":

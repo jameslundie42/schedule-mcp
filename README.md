@@ -101,7 +101,8 @@ uv run schedule-mcp check
 ```
 
 prints one `OK` / `FAIL` / `SKIP` line per backend and exits non-zero if anything
-failed. Run it after every configuration change.
+failed. Run it after every configuration change. `--calendars` also lists every
+calendar's id (`account/slug`), name and flags, for `EVENT_WRITE_CALENDAR` and the registry.
 
 ## Running
 
