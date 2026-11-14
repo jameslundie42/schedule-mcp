@@ -61,6 +61,7 @@ def test_registration_refuses_a_foreign_redirect(provider):
 
 def test_the_password_check_round_trips():
     stored = hash_password("pw-123456789", n=2**10)
+    assert "$" not in stored  # survives env-file interpolation
 
     assert oauth.check_password("pw-123456789", stored)
     assert not oauth.check_password("pw-123456780", stored)

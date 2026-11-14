@@ -72,13 +72,15 @@ def hash_password(password: str, *, n: int = 2**15, r: int = 8, p: int = 1) -> s
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32,
                             maxmem=128 * 1024 * 1024)
-    return "scrypt${}${}${}${}${}".format(
+    # ":" separators, not "$": env-file loaders (Docker Compose among them)
+    # expand "$name", which silently mangles a "$"-separated hash.
+    return "scrypt:{}:{}:{}:{}:{}".format(
         n, r, p, base64.b64encode(salt).decode(), base64.b64encode(digest).decode())
 
 
 def check_password(password: str, stored: str) -> bool:
     try:
-        scheme, n, r, p, salt, digest = stored.split("$")
+        scheme, n, r, p, salt, digest = stored.split(":")
         if scheme != "scrypt":
             return False
         expected = base64.b64decode(digest)
@@ -122,7 +124,7 @@ def totp_step(code: str, secret: str, now: Optional[float] = None, window: int =
 class OwnerOAuthProvider:
     def __init__(self, issuer: str, state_file: Path, password_hash: str, totp_secret: str,
                  allowed_redirects: tuple[str, ...] = DEFAULT_REDIRECTS) -> None:
-        if not password_hash.startswith("scrypt$"):
+        if not password_hash.startswith("scrypt:"):
             raise ValueError("OAUTH_OWNER_PASSWORD_HASH must come from `schedule-mcp oauth-setup`.")
         if len(totp_secret) < 16:
             raise ValueError("OAUTH_TOTP_SECRET must come from `schedule-mcp oauth-setup`.")
