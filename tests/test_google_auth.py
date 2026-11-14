@@ -261,7 +261,7 @@ class FakeCalendars:
 
 def _service_returning(monkeypatch, result):
     monkeypatch.setattr(
-        google_auth, "get_calendar_service", lambda: FakeCalendars(result)
+        google_auth, "get_calendar_service", lambda label=None: FakeCalendars(result)
     )
 
 

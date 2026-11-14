@@ -245,7 +245,7 @@ def test_an_api_failure_returns_an_error_string_rather_than_raising(conflicts):
     """Every tool body swallows exceptions into a message; pin that contract."""
     result = conflicts(RuntimeError("boom"))
 
-    assert result == "Error checking for conflicts: boom"
+    assert result == "Error checking for conflicts: RuntimeError: boom"
 
 
 # ---------------------------------------------------------------------------

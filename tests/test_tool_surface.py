@@ -1,10 +1,10 @@
 """Pin the registered tool surface.
 
-v1 exposed 17 tools. Phase 1 removed the eight ``notion_*`` entries along with
-the backend behind them, leaving nine; Phase 5 renames the survivors to be
-provider-neutral, so this test is expected to be edited by that phase --
-deliberately, which is the point. It fails if the surface moves for any other
-reason.
+v1 exposed 17 tools; Phase 1 left nine Google-only ones. Phase 5 renamed the
+survivors provider-neutral (D7) and added tasks, projects and notes. The count
+is 17 again, but it no longer grows with the number of projects or accounts --
+``project`` and the calendar ids are parameters, not namespaces. This test
+fails if the surface moves for any other reason.
 
 ``schedule_mcp.server`` is not imported: it calls ``load_dotenv()`` at import
 time. Registering onto a fresh FastMCP exercises the same code without it.
@@ -14,50 +14,56 @@ import asyncio
 
 from mcp.server.fastmcp import FastMCP
 
-from schedule_mcp.tools import (
-    register_calendar_tools,
-    register_schedule_tools,
-)
+from schedule_mcp.tools import register_all
 
 TOOLS = [
-    "gcal_create_event",
-    "gcal_delete_event",
-    "gcal_find_free_slots",
-    "gcal_get_events",
-    "gcal_list_calendars",
-    "gcal_update_event",
+    "calendars_list",
+    "events_create",
+    "events_delete",
+    "events_list",
+    "events_update",
+    "notes_get",
+    "notes_search",
+    "project_context",
+    "projects_list",
+    "schedule_day_brief",
     "schedule_find_conflicts",
     "schedule_task_block",
     "schedule_week_overview",
+    "slots_find",
+    "tasks_create",
+    "tasks_list",
+    "tasks_update",
 ]
 
+READERS = {
+    "calendars_list", "events_list", "slots_find", "tasks_list", "projects_list",
+    "project_context", "notes_search", "notes_get", "schedule_week_overview",
+    "schedule_day_brief", "schedule_find_conflicts",
+}
 
-def registered_tool_names() -> list[str]:
+
+def registered():
     mcp = FastMCP("test")
-    register_calendar_tools(mcp)
-    register_schedule_tools(mcp)
-    return sorted(tool.name for tool in asyncio.run(mcp.list_tools()))
+    register_all(mcp)
+    return asyncio.run(mcp.list_tools())
 
 
-def test_the_surface_is_the_nine_surviving_tools():
-    assert registered_tool_names() == TOOLS
+def test_the_surface_is_the_seventeen_provider_neutral_tools():
+    assert sorted(t.name for t in registered()) == TOOLS
 
 
-def test_no_notion_tools_remain():
-    """The eight ``notion_*`` tools went with the backend; see README History."""
-    assert [n for n in registered_tool_names() if n.startswith("notion_")] == []
+def test_no_tool_is_named_for_a_backend():
+    """D7: names are verb-first and backend-free."""
+    for name in (t.name for t in registered()):
+        assert not name.startswith(("gcal_", "notion_", "nextcloud_", "trilium_")), name
 
 
-def test_schedule_task_block_no_longer_demands_a_notion_id():
-    """``task_notion_id`` was required and never read. It went with the backend.
+def test_read_tools_say_they_are_read_only():
+    for tool in registered():
+        assert bool(tool.annotations.readOnlyHint) == (tool.name in READERS), tool.name
 
-    A task reference returns with ``external_ref`` on the domain model
-    (docs/v2-architecture.md section 4), not as a provider-named parameter here.
-    """
-    mcp = FastMCP("test")
-    register_schedule_tools(mcp)
-    tool = next(
-        t for t in asyncio.run(mcp.list_tools()) if t.name == "schedule_task_block"
-    )
 
-    assert "notion" not in str(tool.inputSchema).lower()
+def test_only_delete_is_marked_destructive():
+    destructive = [t.name for t in registered() if t.annotations.destructiveHint]
+    assert destructive == ["events_delete"]

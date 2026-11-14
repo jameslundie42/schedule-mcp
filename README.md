@@ -1,188 +1,174 @@
 # schedule-mcp
 
-Personal schedule management MCP server. Connects Google Calendar so Claude can help you plan your week, detect conflicts, and schedule task work blocks.
+Personal schedule hub as one MCP server. It merges **Nextcloud** (CalDAV events and
+tasks), **Google Calendar** (any number of accounts) and **TriliumNext** (project
+notes, read-only), so Claude can brief you on the day, plan a project from its notes
+and tasks, find time, and put things on the calendar.
 
 ## Architecture
 
-```
-Google Calendar  ←→  Claude (synthesis layer)
+```text
+tools/       17 provider-neutral MCP tools          (D7)
+  |
+hub.py       merge on read, route on write, project rules   (D2, D10, D6)
+  |
+domain/      Event, Task, Calendar, Project, Note; free slots, conflicts, the merge
+  |
+providers/   GoogleProvider (per account) · NextcloudProvider · TriliumProvider
+  |
+clients/     Google API · CalDAV (httpx) · Trilium ETAPI (httpx)
 ```
 
-**Key design decisions:**
-- Google Calendar is the source of truth for *time*
-- Work blocks link out to a task by URL in the event description — a pointer, not a sync
-- Free/Busy is honored. An event marked Free — iCalendar `TRANSP:TRANSPARENT`, which
-  Google reports as `"transparency": "transparent"` — does not consume time, so it is
-  skipped when finding free slots and when reporting conflicts. An all-day birthday
-  leaves the day open; an all-day vacation still blocks it
+**Key rules** (reasoning in `docs/v2-architecture.md`):
+
+- **One server, many providers.** Reads merge every account. A calendar reachable
+  twice (Nextcloud subscribing to a Google calendar so its own UI shows everything)
+  is listed **once**, keeping the editable copy; an event nobody here can edit is
+  marked `writable: false` rather than presented as editable.
+- **Routing, not mirroring.** A record's id is `account/calendar/item`; an update goes
+  back to the account it came from. New events go to `EVENT_WRITE_CALENDAR`, new
+  tasks to `TASK_DEFAULT_LIST`, unless a project names its own.
+- **`project` is a parameter, not a namespace.** Projects are `CATEGORIES` tags on
+  events and tasks, from a closed registry (`projects.toml`). A write naming an
+  unregistered project is refused, so a typo cannot mint a project.
+- **Free/Busy is honored.** An event marked Free (`TRANSP:TRANSPARENT`) does not
+  consume time: a birthday leaves the day open, a vacation still blocks it.
+- **Trilium is read-only and fenced.** Only one configured root note and its
+  descendants are readable. A note outside it is an error, not an empty result.
+- **Failures degrade.** An unreachable backend becomes a `warnings` entry beside the
+  other backends' results, never an error in place of all of them.
 
 ## Tools
 
-| Tool | Source | What it does |
-|------|--------|--------------|
-| `gcal_list_calendars` | GCal | List all your calendars |
-| `gcal_get_events` | GCal | Fetch events in a date range |
-| `gcal_create_event` | GCal | Create a calendar event |
-| `gcal_update_event` | GCal | Update an existing event |
-| `gcal_delete_event` | GCal | Delete an event |
-| `gcal_find_free_slots` | GCal | Find available time blocks |
-| `schedule_week_overview` | GCal | Week view of calendar events |
-| `schedule_task_block` | GCal | Schedule a work block for a task |
-| `schedule_find_conflicts` | GCal | Detect overlaps and tight transitions |
+| Tool | What it does |
+| --- | --- |
+| `schedule_day_brief` | Everything for a morning summary: today's events and conflicts, free hours, the next few days, overdue / due-today / due-soon / in-progress tasks |
+| `schedule_week_overview` | Monday–Sunday: merged events, tasks due and overdue, overlaps |
+| `project_context` | One project: registry entry, Trilium home note and sub-notes, open tasks, upcoming events |
+| `projects_list` | The registered project slugs, and which backends are configured |
+| `calendars_list` | Every calendar and task list, with id, writable, selected |
+| `events_list` | Events in a date range; filter by calendar, project, source, text |
+| `events_create` / `events_update` / `events_delete` | Write events, with attendees and invitations |
+| `slots_find` | Free slots of a given length on one day, across every selected calendar |
+| `schedule_find_conflicts` | Overlaps, tight transitions, events over four hours |
+| `schedule_task_block` | Block calendar time for a task, linking to it |
+| `tasks_list` | Tasks by project, list, status, tag, due date (`overdue: true`) |
+| `tasks_create` / `tasks_update` | Create, complete, reschedule, retag tasks |
+| `notes_search` / `notes_get` | Search and read Trilium notes inside the configured subtree |
 
 ## Setup
 
-### 1. Prerequisites
-
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/) (recommended) or pip
-- A Google Cloud project with the Calendar API enabled
-
-### 2. Google Calendar API
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a project (or use an existing one)
-3. Enable the **Google Calendar API**
-4. Go to **APIs & Services → Credentials → Create Credentials → OAuth 2.0 Client ID**
-5. Application type: **Desktop app**
-6. Download the JSON file → save as `~/.schedule_mcp/google_credentials.json` (Windows: `%USERPROFILE%\.schedule_mcp\google_credentials.json`)
-
-### 3. Configure Environment
+Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# Linux/macOS
-cp .env.example .env
-
-# Windows (PowerShell)
-Copy-Item .env.example .env
-```
-Then edit `.env` with your credentials.
-
-### 4. Install and Sign In
-
-```bash
-# Using uv (recommended)
 uv sync
-uv run schedule-mcp auth
-
-# Or with pip
-pip install -e .
-schedule-mcp auth
+cp .env.example .env                 # Windows: Copy-Item .env.example .env
+cp projects.example.toml projects.toml
 ```
 
-`schedule-mcp auth` opens a browser window for Google OAuth consent and saves the
-token. It is a **separate command on purpose**: the server speaks MCP over stdio,
-so a browser window opened from inside a tool call is a prompt nobody is watching.
+Fill in `.env` (every key is described in `.env.example`) and `projects.toml`.
 
-It reports the account it signed in as, and says when it replaced an existing
-token. There is one token file, so signing in as a second Google account
-**replaces** the first rather than joining it — the alternative to being told is
-noticing later, from a week overview belonging to the wrong person.
+### Google
 
-Run it once before first use, and again whenever the saved token stops
-refreshing — Google invalidates a refresh token that has gone unused for six
-months. When that happens the tools say so and name this command, rather than
-returning a bare `invalid_grant: Bad Request`.
+1. In Google Cloud Console, enable the **Google Calendar API** and create an
+   **OAuth 2.0 Client ID** of type **Desktop app**.
+2. Save the JSON as `~/.schedule_mcp/google_credentials.json`.
+3. `uv run schedule-mcp auth` signs the first account in (opens a browser once).
+   Add a second account by listing it in `GOOGLE_ACCOUNTS=google,work` and running
+   `uv run schedule-mcp auth work`; each account has its own token file.
 
-### 5. Run
+Sign-in is a separate command on purpose: the server speaks MCP over stdio or HTTP,
+where a browser window opened from inside a tool call is a prompt nobody sees.
+Google invalidates a refresh token unused for six months; the tools then say so
+and name the command.
+
+### Nextcloud
+
+Create an app password for this server (Settings → Security), and set
+`NEXTCLOUD_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_APP_PASSWORD`. Calendars are addressed
+by **slug** (the URL path), never by display name, which need not be unique.
+
+### Trilium
+
+Create an ETAPI token (Options → ETAPI) and set `TRILIUM_URL`, `TRILIUM_ETAPI_TOKEN`
+and `TRILIUM_ROOT_NOTE_ID`, the id of the note whose subtree the server may read.
+Give each project its home note's id as `trilium_note_id` in `projects.toml`.
+
+### Check
 
 ```bash
-uv run schedule-mcp
+uv run schedule-mcp check
 ```
 
-### 6. Add to Claude MCP Config
+prints one `OK` / `FAIL` / `SKIP` line per backend and exits non-zero if anything
+failed. Run it after every configuration change.
 
-Add this to `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), merged into the top-level JSON object alongside any existing keys:
+## Running
+
+**Local (stdio)**: for Claude Desktop or Claude Code on the same machine.
 
 ```json
 {
   "mcpServers": {
     "schedule": {
       "command": "uv",
-      "args": ["run", "--project", "C:/Users/YOU/source/repos/schedule_mcp", "schedule-mcp"],
-      "env": {
-        "GOOGLE_TOKEN_FILE": "C:/Users/YOU/.schedule_mcp/google_token.json",
-        "GOOGLE_CREDENTIALS_FILE": "C:/Users/YOU/.schedule_mcp/google_credentials.json",
-        "LOCAL_TIMEZONE": "America/Los_Angeles"
-      }
+      "args": ["run", "--project", "C:/path/to/schedule_mcp", "schedule-mcp"]
     }
   }
 }
 ```
 
-Replace `YOU` with your Windows username. On macOS, use `~` paths instead.
+or `claude mcp add schedule -- uv run --project /path/to/schedule_mcp schedule-mcp`.
+`.env` is read from the repository root, wherever the client starts the process.
 
-## Example Claude Prompts
+**Hosted (streamable HTTP + OAuth)**: for clients that cannot start a local process,
+such as a scheduled claude.ai routine. claude.ai custom connectors authenticate with
+OAuth only, so the server is its own single-owner OAuth authorization server:
 
-```
-What does my week look like?
+1. `uv run schedule-mcp oauth-setup` prints `OAUTH_OWNER_PASSWORD_HASH` and
+   `OAUTH_TOTP_SECRET` for the server's env file, and an `otpauth://` URI for an
+   authenticator app.
+2. Set `PUBLIC_URL` to the `https://` address the server is reached at, behind a TLS
+   reverse proxy. The MCP endpoint is `PUBLIC_URL/mcp`.
+3. Run `schedule-mcp serve-http` (the `Dockerfile` does this), and add
+   `PUBLIC_URL/mcp` as a custom connector in claude.ai. Connecting opens the
+   server's sign-in page, which needs the password **and** an authenticator code.
 
-Do I have any conflicts or back-to-backs this week?
+Dynamic client registration accepts only claude.ai's callback URL by default
+(`OAUTH_ALLOWED_REDIRECTS` widens it). Tokens persist, hashed, in
+`OAUTH_STATE_FILE`; five failed sign-ins lock the page for 15 minutes; and
+`schedule-mcp oauth-revoke` (run with the server stopped) signs every client out.
 
-Find me 90 minutes of free time tomorrow morning for the civic-data project work.
+## Example prompts
 
-Schedule 2 hours for "Add transit data support to the civic-data project"
-on Thursday afternoon.
-
-I have a dentist appointment Tuesday at 2pm — add it to my calendar.
+```text
+Give me my morning brief.
+What does my week look like? Anything overdue?
+Let's plan <project>: what's in its notes, what's open, what's scheduled?
+Find 90 minutes tomorrow morning and block it for the top task on <project>.
+Add a dentist appointment Tuesday at 2pm.
+Mark "write the release notes" done.
 ```
 
 ## Development
 
 ```bash
-# Verify syntax
-python -m py_compile schedule_mcp/server.py
-
-# Run the test suite
-uv run pytest
-
-# Run with MCP Inspector for interactive testing
+uv run pytest                     # no network, no credentials, hand-authored fixtures
 npx @modelcontextprotocol/inspector uv run schedule-mcp
 ```
 
-### Tests
-
-The suite pins the behavior of the free-slot walker and the conflict scanner —
-the synthesis logic that has no equivalent elsewhere — using hand-authored
-Google Calendar payloads. Nothing touches the network and no credentials are
-needed.
-
-Tests covering a defect from `docs/v2-architecture.md` §6 say so in their
-docstring — `FIXES DEFECT #1` and so on — so a regression names what it brought
-back. Through Phase 1 those lived apart, as strict `xfail`s asserting behavior
-v1 did not have yet; they moved in beside the rest once the fixes landed.
+The suite pins the synthesis logic (free slots, conflicts, the merge), Google
+normalization, the CalDAV provider against an in-memory server, the Trilium
+boundary, the project registry's guards and the OAuth server's refusals. Tests
+covering a defect from `docs/v2-architecture.md` §6 say so in their docstring
+(`FIXES DEFECT #n`).
 
 ## History
 
-v1 (through August 2026) integrated Google Calendar and **Notion** — Notion Appointments
+v1 (through August 2026) integrated Google Calendar and **Notion**: Notion Appointments
 for appointment context, Notion Tasks for the task list. That backend was retired when the
 Notion account was closed; v2 uses Nextcloud (CalDAV) and TriliumNext instead.
 
-The complete Notion implementation is preserved at the `v1.0-notion` tag —
+The complete Notion implementation is preserved at the `v1.0-notion` tag:
 `git checkout v1.0-notion` to read it. See `docs/v2-architecture.md` for why it was
 retired rather than ported to the provider interface.
-
-## Project Structure
-
-```
-schedule_mcp/
-├── pyproject.toml
-├── uv.lock
-├── .env.example
-├── README.md
-├── docs/                      # Architecture, status, and the cold-start primer
-├── tests/                     # Behavior-pinning suite; hand-authored fixtures
-└── schedule_mcp/
-    ├── __init__.py
-    ├── server.py              # MCP server entry point and the `auth` subcommand
-    ├── auth/
-    │   ├── __init__.py
-    │   └── google_auth.py     # Google OAuth2: token refresh, and the consent flow
-    ├── clients/
-    │   ├── __init__.py
-    │   └── gcal.py            # Google Calendar API client
-    └── tools/
-        ├── __init__.py        # Exports register_* functions
-        ├── calendar.py        # gcal_* MCP tools
-        └── schedule.py        # schedule_* synthesis tools
-```

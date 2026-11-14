@@ -1,272 +1,208 @@
-"""Synthesis tools that work across a date range rather than a single event."""
+"""Synthesis tools that work across a date range and across backends."""
 
-import json
+
 from datetime import datetime, timedelta
 from typing import Optional
-from zoneinfo import ZoneInfo
-import os
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from ..clients.gcal import get_events, is_busy, parse_event_window
+from ..config import local_tz
+from ..domain.logic import find_conflicts, parse_date, parse_datetime, week_bounds
+from ..providers.base import EventDraft
+from ._common import run, with_warnings
 
-def _local_tz() -> str:
-    return os.environ.get("LOCAL_TIMEZONE", "America/Los_Angeles")
+
+def _tasks_snapshot(hub, start, end, today) -> tuple[dict, list[str]]:
+    """Open tasks: overdue, due in [start, end], and in progress.
+
+    Returned only when a task backend exists. Without one the keys are absent
+    rather than empty, because an empty ``overdue`` reads as "nothing overdue"
+    instead of "not available" (the Phase 1 rule, kept).
+    """
+    if hub.task_provider is None:
+        return {}, ["No task backend configured; tasks are not included."]
+    res = hub.tasks(status="open")
+    overdue, due, doing = [], [], []
+    for t in res.items:
+        d = t.due_date()
+        if d is not None and d < today:
+            overdue.append(t)
+        elif d is not None and start <= d <= end:
+            due.append(t)
+        elif t.status == "in-process":
+            doing.append(t)
+    return {
+        "overdue_tasks": [t.to_dict() for t in overdue],
+        "tasks_due": [t.to_dict() for t in due],
+        "tasks_in_progress": [t.to_dict() for t in doing],
+    }, res.warnings
 
 
 def register_schedule_tools(mcp: FastMCP) -> None:
-    """Register cross-source schedule synthesis tools."""
 
     # ------------------------------------------------------------------
-    # Week overview
-    # ------------------------------------------------------------------
-
     class WeekOverviewInput(BaseModel):
         model_config = ConfigDict(extra="forbid")
+        date: Optional[str] = Field(default=None, description=(
+            "Any date in the week (ISO). Defaults to the current week."))
+        project: Optional[str] = Field(default=None, description="Only this project's events and tasks.")
 
-        date: Optional[str] = Field(
-            default=None,
-            description=(
-                "Any date within the desired week (ISO date string). "
-                "Defaults to the current week if not provided."
-            ),
-        )
-
-    @mcp.tool(
-        name="schedule_week_overview",
-        annotations={"readOnlyHint": True, "destructiveHint": False},
-    )
+    @mcp.tool(name="schedule_week_overview", annotations={"readOnlyHint": True, "destructiveHint": False})
     async def schedule_week_overview(params: WeekOverviewInput) -> str:
         """
-        Get an overview of a week's calendar events.
+        The 'how does my week look?' view, Monday to Sunday.
 
-        This is the primary 'how does my week look?' tool. It returns every
-        event on the calendar for the Monday-to-Sunday week containing the
-        given date.
-
-        Tasks and their due dates are not available in this version; they
-        return once the task backend lands.
-
-        Args:
-            params.date: Any date in the target week (defaults to current week).
-
-        Returns:
-            str: JSON with 'week_range', 'calendar_events' and 'summary' keys.
+        Events from every selected calendar on every account, merged with
+        duplicates removed; open tasks due this week, overdue tasks, and tasks in
+        progress; and any overlapping events. Warnings name any backend that
+        could not be read, so a gap is visible rather than silent.
         """
-        try:
-            tz = ZoneInfo(_local_tz())
-
-            # Calculate week boundaries (Monday–Sunday)
-            if params.date:
-                anchor = datetime.fromisoformat(params.date).replace(tzinfo=tz)
-            else:
-                anchor = datetime.now(tz)
-
-            monday = anchor - timedelta(days=anchor.weekday())
-            sunday = monday + timedelta(days=6)
-            start_str = monday.date().isoformat()
-            end_str = sunday.date().isoformat()
-
-            calendar_events = get_events(start_str, end_str)
-
-            return json.dumps(
-                {
-                    "week_range": {"start": start_str, "end": end_str},
-                    "calendar_events": [_slim_event(e) for e in calendar_events],
-                    "summary": {"event_count": len(calendar_events)},
-                },
-                indent=2,
-            )
-        except Exception as e:
-            return f"Error building week overview: {e}"
+        def go(hub):
+            tz = local_tz()
+            anchor = parse_date(params.date) if params.date else datetime.now(tz).date()
+            monday, sunday = week_bounds(anchor)
+            res = hub.events_on(monday, sunday, project=params.project)
+            out = {
+                "week_range": {"start": monday.isoformat(), "end": sunday.isoformat()},
+                "calendar_events": [e.to_dict() for e in res.items],
+            }
+            warnings = list(res.warnings)
+            if hub.task_provider is not None:
+                snap, w = _tasks_snapshot(hub, monday, sunday, datetime.now(tz).date())
+                if params.project:
+                    snap = {k: [t for t in v if params.project in t.get("projects", [])]
+                            for k, v in snap.items()}
+                out.update(snap)
+                warnings += w
+            conflicts = find_conflicts(res.items)
+            out["overlaps"] = conflicts["overlaps"]
+            out["summary"] = {
+                "event_count": len(res.items),
+                **({"overdue_count": len(out["overdue_tasks"]),
+                    "due_this_week_count": len(out["tasks_due"])} if "overdue_tasks" in out else {}),
+            }
+            return with_warnings(out, warnings)
+        return await run(go, "building week overview")
 
     # ------------------------------------------------------------------
-    # Schedule task time block
-    # ------------------------------------------------------------------
+    class DayBriefInput(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        date: Optional[str] = Field(default=None, description="ISO date; defaults to today.")
+        lookahead_days: int = Field(default=3, ge=0, le=14, description=(
+            "Also list tasks due and events within this many days after the date."))
 
+    @mcp.tool(name="schedule_day_brief", annotations={"readOnlyHint": True, "destructiveHint": False})
+    async def schedule_day_brief(params: DayBriefInput) -> str:
+        """
+        Everything for a morning summary in one call.
+
+        Today's events in order, with conflicts and tight transitions; the free
+        time left between 08:00 and 20:00; the next few days' events; open tasks
+        that are overdue, due today, due soon, or in progress. Warnings name any
+        backend that could not be read.
+        """
+        def go(hub):
+            tz = local_tz()
+            now = datetime.now(tz)
+            day = parse_date(params.date) if params.date else now.date()
+            horizon = day + timedelta(days=params.lookahead_days)
+            res = hub.events_on(day, horizon)
+            today = [e for e in res.items if e.start and e.start.date() <= day <= (e.end - timedelta(microseconds=1)).date()]
+            later = [e for e in res.items if e.start and e.start.date() > day]
+            conflicts = find_conflicts(today)
+            busy = sum(
+                ((min(e.end, _at(day, 20, tz)) - max(e.start, _at(day, 8, tz))).total_seconds()
+                 for e in today if e.busy and not e.all_day and e.end > _at(day, 8, tz)
+                 and e.start < _at(day, 20, tz)), 0.0)
+            out = {
+                "date": day.isoformat(),
+                "weekday": day.strftime("%A"),
+                "today": [e.to_dict() for e in today],
+                "conflicts": {k: conflicts[k] for k in ("overlaps", "tight_transitions", "long_events")},
+                "scheduled_hours_8_to_20": round(busy / 3600, 1),
+                "coming_up": [e.to_dict() for e in later],
+            }
+            warnings = list(res.warnings)
+            if hub.task_provider is not None:
+                # Overdue relative to the brief's own day, so a brief is reproducible.
+                snap, w = _tasks_snapshot(hub, day, horizon, day)
+                due_today = [t for t in snap["tasks_due"] if t.get("due", "")[:10] == day.isoformat()]
+                due_soon = [t for t in snap["tasks_due"] if t not in due_today]
+                out.update({
+                    "overdue_tasks": snap["overdue_tasks"],
+                    "tasks_due_today": due_today,
+                    "tasks_due_soon": due_soon,
+                    "tasks_in_progress": snap["tasks_in_progress"],
+                })
+                warnings += w
+            return with_warnings(out, warnings)
+        return await run(go, "building the day brief")
+
+    # ------------------------------------------------------------------
     class ScheduleTaskBlockInput(BaseModel):
         model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+        start: str = Field(..., description="ISO datetime the block starts.")
+        end: str = Field(..., description="ISO datetime the block ends.")
+        task_id: Optional[str] = Field(default=None, description=(
+            "A task id from tasks_list; its name, link and projects are used."))
+        task_name: Optional[str] = Field(default=None, description="Title, when there is no task_id.")
+        task_url: Optional[str] = Field(default=None, description="Link to put in the description.")
+        calendar: Optional[str] = Field(default=None, description="Defaults to EVENT_WRITE_CALENDAR.")
 
-        task_name: str = Field(
-            ..., description="Task name (for the calendar event title)."
-        )
-        task_url: str = Field(
-            ..., description="Link to the task (embedded in the calendar event description)."
-        )
-        start: str = Field(
-            ..., description="Start datetime for the work block (ISO string)."
-        )
-        end: str = Field(
-            ..., description="End datetime for the work block (ISO string)."
-        )
-        calendar_id: str = Field(
-            default="primary", description="Calendar to create the work block in."
-        )
-
-    @mcp.tool(
-        name="schedule_task_block",
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
-    )
+    @mcp.tool(name="schedule_task_block",
+              annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
     async def schedule_task_block(params: ScheduleTaskBlockInput) -> str:
         """
-        Schedule a focused work block for a task on Google Calendar.
-
-        Creates a Google Calendar event with the task name as the title and a
-        link to the task in the description. The task itself is NOT modified —
-        this just blocks time and creates a visible pointer.
-
-        Typical workflow:
-            1. gcal_find_free_slots → find available time
-            2. schedule_task_block → create the calendar event with the task link
-
-        Args:
-            params.task_name: Task name (used as event title).
-            params.task_url: Link to the task (embedded in event description).
-            params.start/end: ISO datetime strings for the work block.
-            params.calendar_id: Target calendar.
-
-        Returns:
-            str: JSON with the created calendar event and a confirmation.
+        Block calendar time to work on a task: an event titled with the task,
+        linking to it, tagged with its projects. The task itself is not changed.
+        Typical flow: slots_find, then this.
         """
-        from ..clients.gcal import create_event
-
-        try:
-            description = f"Work block for task:\n{params.task_url}"
-            event = create_event(
-                title=f"🔨 {params.task_name}",
-                start=params.start,
-                end=params.end,
-                description=description,
-                calendar_id=params.calendar_id,
+        def go(hub):
+            tz = local_tz()
+            name, url, projects = params.task_name, params.task_url, ()
+            if params.task_id:
+                task = hub.get_task(params.task_id)
+                name, url, projects = name or task.name, url or task.url, task.projects
+            if not name:
+                raise ValueError("Give a task_id or a task_name.")
+            start, end = parse_datetime(params.start, tz), parse_datetime(params.end, tz)
+            if end <= start:
+                raise ValueError("end must be after start.")
+            draft = EventDraft(
+                title=f"\U0001F528 {name}", start=start, end=end,
+                description=f"Work block for task:\n{url}" if url else "Work block for task.",
+                url=url, projects=tuple(projects),
             )
-            return json.dumps(
-                {
-                    "message": "Work block created on Google Calendar.",
-                    "event": _slim_event(event),
-                    "task_url": params.task_url,
-                },
-                indent=2,
-            )
-        except Exception as e:
-            return f"Error scheduling task block: {e}"
+            event = hub.create_event(draft, calendar=params.calendar, notify=False)
+            return {"message": "Work block created.", "event": event.to_dict(detail=True),
+                    "task_url": url}
+        return await run(go, "scheduling task block")
 
     # ------------------------------------------------------------------
-    # Find scheduling conflicts
-    # ------------------------------------------------------------------
-
     class FindConflictsInput(BaseModel):
         model_config = ConfigDict(extra="forbid")
+        start_date: str = Field(..., description="First day (ISO date).")
+        end_date: str = Field(..., description="Last day, inclusive (ISO date).")
+        calendars: Optional[list[str]] = Field(default=None, description="Calendar ids; omit for all selected.")
 
-        start_date: str = Field(..., description="Start of date range to check (ISO date string).")
-        end_date: str = Field(..., description="End of date range to check (ISO date string).")
-        calendar_id: str = Field(default="primary", description="Calendar to check.")
-
-    @mcp.tool(
-        name="schedule_find_conflicts",
-        annotations={"readOnlyHint": True, "destructiveHint": False},
-    )
+    @mcp.tool(name="schedule_find_conflicts", annotations={"readOnlyHint": True, "destructiveHint": False})
     async def schedule_find_conflicts(params: FindConflictsInput) -> str:
         """
-        Detect overlapping events or tight transitions in a date range.
-
-        Checks Google Calendar events for: exact overlaps, events with fewer than
-        10 minutes between them (tight transitions), and events longer than 4 hours
-        (marathon sessions worth flagging).
-
-        Events marked Free rather than Busy are ignored entirely — a day-long
-        birthday is not a conflict with every meeting on that day, and not a
-        marathon session either.
-
-        Args:
-            params.start_date: Start of the range to scan.
-            params.end_date: End of the range to scan.
-            params.calendar_id: Calendar to check.
-
-        Returns:
-            str: JSON with lists of overlaps, tight transitions, and long events.
+        Overlapping events, tight transitions (under 10 minutes) and events over
+        4 hours, across every selected calendar. Events marked Free are ignored:
+        a day-long birthday conflicts with nothing.
         """
-        try:
-            tz = ZoneInfo(_local_tz())
-            events = get_events(params.start_date, params.end_date, params.calendar_id)
-
-            # Parse events into (start_dt, end_dt, summary, id) tuples
-            parsed = []
-            for ev in events:
-                if not is_busy(ev):
-                    continue
-                window = parse_event_window(ev, tz)
-                if window is None:
-                    continue
-                s, e = window
-                parsed.append((s, e, ev.get("summary", "(no title)"), ev.get("id")))
-
-            parsed.sort()
-
-            overlaps = []
-            tight_transitions = []
-            long_events = []
-
-            for i, (s1, e1, title1, id1) in enumerate(parsed):
-                # Check for long events (> 4 hours)
-                if (e1 - s1).total_seconds() > 4 * 3600:
-                    long_events.append({
-                        "event": title1,
-                        "start": s1.isoformat(),
-                        "end": e1.isoformat(),
-                        "duration_hours": round((e1 - s1).total_seconds() / 3600, 1),
-                    })
-
-                # Compare against every later event that starts before this one
-                # ends, not just the next one. The list is sorted by start, so the
-                # first event starting at or after e1 ends the run -- but an event
-                # nested inside a longer one used to hide every later collision
-                # with that longer one.
-                for s2, e2, title2, id2 in parsed[i + 1:]:
-                    if s2 >= e1:
-                        break
-                    overlaps.append({
-                        "event_1": title1,
-                        "event_2": title2,
-                        "overlap_start": s2.isoformat(),
-                        "overlap_end": min(e1, e2).isoformat(),
-                    })
-
-                # Tight transitions stay a question about consecutive events:
-                # the gap between this event and the one that follows it.
-                if i + 1 < len(parsed):
-                    s2, e2, title2, id2 = parsed[i + 1]
-                    if s2 >= e1 and (s2 - e1).total_seconds() < 600:
-                        tight_transitions.append({
-                            "event_1": title1,
-                            "event_1_end": e1.isoformat(),
-                            "event_2": title2,
-                            "event_2_start": s2.isoformat(),
-                            "gap_minutes": round((s2 - e1).total_seconds() / 60, 1),
-                        })
-
-            return json.dumps(
-                {
-                    "date_range": {"start": params.start_date, "end": params.end_date},
-                    "overlaps": overlaps,
-                    "tight_transitions": tight_transitions,
-                    "long_events": long_events,
-                    "all_clear": not overlaps and not tight_transitions,
-                },
-                indent=2,
-            )
-        except Exception as e:
-            return f"Error checking for conflicts: {e}"
+        def go(hub):
+            res = hub.events_on(parse_date(params.start_date), parse_date(params.end_date),
+                                calendars=params.calendars)
+            return with_warnings({
+                "date_range": {"start": params.start_date, "end": params.end_date},
+                **find_conflicts(res.items),
+            }, res.warnings)
+        return await run(go, "checking for conflicts")
 
 
-def _slim_event(event: dict) -> dict:
-    """Minimal event representation for overview responses."""
-    start = event.get("start", {})
-    end = event.get("end", {})
-    return {
-        "id": event.get("id"),
-        "title": event.get("summary", "(no title)"),
-        "start": start.get("dateTime") or start.get("date"),
-        "end": end.get("dateTime") or end.get("date"),
-        "location": event.get("location"),
-    }
+def _at(day, hour, tz):
+    from datetime import time as _t
+    return datetime.combine(day, _t(0), tzinfo=tz) + timedelta(hours=hour)

@@ -2,67 +2,226 @@
 Schedule MCP Server
 ===================
 
-A personal schedule management MCP server for Google Calendar — letting Claude
-help you plan, organize, and stay on top of your schedule.
+One MCP server over Nextcloud (CalDAV events and tasks), Google Calendar and
+TriliumNext (project notes): a merged week, routed writes, project context.
 
-Setup:
-    1. Copy .env.example to .env and fill in your credentials
-    2. Run: uv run schedule-mcp auth (opens the Google OAuth browser flow)
-    3. Run: uv run schedule-mcp
-    4. Add to your Claude MCP config (see README.md)
-
-Usage with Claude:
-    - "What does my week look like?"
-    - "Find me 90 minutes tomorrow for project work"
-    - "Do I have any conflicts this week?"
+Commands:
+    schedule-mcp                 serve over stdio (Claude Desktop / Claude Code)
+    schedule-mcp serve-http      serve over streamable HTTP with OAuth (hosted)
+    schedule-mcp check           report which backends answer, then exit
+    schedule-mcp auth [account]  sign a Google account in (opens a browser)
+    schedule-mcp oauth-setup     make the owner password hash and TOTP secret
+    schedule-mcp oauth-revoke    sign every client out of the hosted server
 """
 
+from __future__ import annotations
+
 import sys
+from pathlib import Path
+
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
-from .tools import (
-    register_calendar_tools,
-    register_schedule_tools,
+from .tools import register_all
+
+INSTRUCTIONS = (
+    "Schedule hub over Nextcloud (calendars and tasks), Google Calendar and Trilium "
+    "project notes. Reads merge every account and drop duplicate copies of one event; "
+    "writes go back to the account a record came from, and new events go to the "
+    "configured write calendar. Use schedule_day_brief for a morning summary, "
+    "schedule_week_overview for the week, project_context to plan one project, and "
+    "events_* / tasks_* / slots_find for detail. 'project' parameters take registered "
+    "slugs from projects_list. Events marked Free do not consume time. Ask before "
+    "inviting attendees or deleting anything. Results may carry 'warnings' naming a "
+    "backend that could not be read: say so rather than treating the gap as empty."
 )
 
-# Load .env from the project root
-load_dotenv()
+# Load .env from the repository root regardless of the working directory: a
+# lookup relative to the caller is what made a 2026-09-01 diagnostic read every
+# key as missing (docs/STATUS.md log).
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-# Initialize the MCP server
-mcp = FastMCP(
-    "schedule_mcp",
-    instructions=(
-        "This server manages schedule data on Google Calendar. "
-        "Use gcal_* tools for individual events, and schedule_* tools for "
-        "synthesized views like week overviews, conflict detection, and work "
-        "blocks. Events marked Free rather than Busy do not consume time: they "
-        "are ignored when finding free slots and when reporting conflicts."
-    ),
-)
 
-# Register all tool groups
-register_calendar_tools(mcp)
-register_schedule_tools(mcp)
+def create_server(http: bool = False) -> FastMCP:
+    if not http:
+        mcp = FastMCP("schedule_mcp", instructions=INSTRUCTIONS)
+        register_all(mcp)
+        return mcp
+
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from .config import env, env_list, resolve_path
+    from .oauth import DEFAULT_REDIRECTS, SCOPE, OwnerOAuthProvider, register_login_routes
+
+    public = env("PUBLIC_URL")
+    if not public or not public.startswith("https://"):
+        raise SystemExit("serve-http: PUBLIC_URL must be the https:// address clients use.")
+    public = public.rstrip("/")
+    provider = OwnerOAuthProvider(
+        issuer=public,
+        state_file=resolve_path(env("OAUTH_STATE_FILE", "~/.schedule_mcp/oauth_state.json")),
+        password_hash=env("OAUTH_OWNER_PASSWORD_HASH", "") or "",
+        totp_secret=env("OAUTH_TOTP_SECRET", "") or "",
+        allowed_redirects=tuple(env_list("OAUTH_ALLOWED_REDIRECTS")) or DEFAULT_REDIRECTS,
+    )
+    host_header = public.split("://", 1)[1]
+    mcp = FastMCP(
+        "schedule_mcp",
+        instructions=INSTRUCTIONS,
+        host=env("BIND_HOST", "0.0.0.0"),
+        port=int(env("BIND_PORT", "8765")),
+        auth_server_provider=provider,
+        auth=AuthSettings(
+            issuer_url=public,
+            resource_server_url=f"{public}/mcp",
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
+            revocation_options=RevocationOptions(enabled=True),
+            required_scopes=[SCOPE],
+        ),
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[host_header] + env_list("EXTRA_ALLOWED_HOSTS"),
+            allowed_origins=["https://claude.ai", "https://claude.com", public],
+        ),
+    )
+    register_login_routes(mcp, provider)
+    register_all(mcp)
+    return mcp
+
+
+def _check() -> int:
+    """Print one line per backend: what answered, and what did not."""
+    from datetime import datetime, timedelta
+
+    from .config import local_tz
+    from .hub import build_hub
+    from .providers.base import ProviderError
+
+    hub = build_hub()
+    failed = False
+    for w in hub.setup_warnings:
+        print(f"WARN  setup: {w}")
+        failed = True
+    for account, provider in hub.providers.items():
+        try:
+            cals = provider.calendars()
+            sel = sum(1 for c in cals if c.selected)
+            wr = sum(1 for c in cals if c.writable)
+            print(f"OK    {account} ({provider.source}): {len(cals)} calendars, "
+                  f"{sel} selected, {wr} writable")
+        except ProviderError as e:
+            print(f"FAIL  {account} ({provider.source}): {e}")
+            failed = True
+    if hub.task_provider is not None:
+        res = hub.tasks(status="open")
+        if res.warnings:
+            for w in res.warnings:
+                print(f"FAIL  tasks: {w}")
+            failed = True
+        else:
+            print(f"OK    tasks: {len(res.items)} open in {len(hub.task_lists().items)} lists")
+    else:
+        print("SKIP  tasks: Nextcloud not configured")
+    if hub.event_write_calendar:
+        try:
+            _, cal = hub.resolve_calendar(hub.event_write_calendar)
+            state = "writable" if cal.writable else "NOT WRITABLE"
+            print(f"{'OK  ' if cal.writable else 'FAIL'}  event write calendar "
+                  f"{hub.event_write_calendar}: {cal.name}, {state}")
+            failed |= not cal.writable
+        except Exception as e:  # noqa: BLE001
+            print(f"FAIL  event write calendar {hub.event_write_calendar}: {e}")
+            failed = True
+    if hub.notes is not None:
+        try:
+            root = hub.notes.get_note(hub.notes.root, max_chars=1)
+            kids = hub.notes.children(hub.notes.root)
+            print(f"OK    trilium: root note {root.title!r}, {len(kids)} notes directly under it")
+        except ProviderError as e:
+            print(f"FAIL  trilium: {e}")
+            failed = True
+    else:
+        print("SKIP  trilium: not configured")
+    print(f"INFO  projects registered: {len(hub.registry.projects)}"
+          + (f" (from {hub.registry.source})" if hub.registry.source else " (no projects.toml)"))
+    missing = [p.slug for p in hub.registry.projects.values() if not p.trilium_note_id]
+    if missing and hub.notes is not None:
+        print(f"INFO  projects with no trilium_note_id: {', '.join(missing)}")
+    now = datetime.now(local_tz())
+    ev = hub.events(now, now + timedelta(days=7))
+    print(f"INFO  events in the next 7 days: {len(ev.items)}")
+    for w in ev.warnings:
+        print(f"WARN  events: {w}")
+    return 1 if failed else 0
+
+
+def _oauth_setup() -> int:
+    import getpass
+
+    from .oauth import hash_password, new_totp_secret
+
+    pw = getpass.getpass("Owner password for the hosted sign-in page: ")
+    if len(pw) < 12:
+        print("Use at least 12 characters.", file=sys.stderr)
+        return 1
+    if getpass.getpass("Again: ") != pw:
+        print("They did not match.", file=sys.stderr)
+        return 1
+    secret = new_totp_secret()
+    print("\nAdd these two lines to the server's env file (never to the repo):\n")
+    print(f"OAUTH_OWNER_PASSWORD_HASH={hash_password(pw)}")
+    print(f"OAUTH_TOTP_SECRET={secret}")
+    print("\nThen add the secret to your authenticator app, either by typing it in or "
+          "from this otpauth URI:\n")
+    print(f"otpauth://totp/schedule-mcp:owner?secret={secret}&issuer=schedule-mcp")
+    return 0
+
+
+def _oauth_revoke() -> int:
+    """Run with the server stopped: a running server holds tokens in memory and
+    would write them back on its next save."""
+    import json
+
+    from .config import env, resolve_path
+
+    path = resolve_path(env("OAUTH_STATE_FILE", "~/.schedule_mcp/oauth_state.json"))
+    if not path.exists():
+        print(f"No OAuth state at {path}; nothing to revoke.")
+        return 0
+    data = json.loads(path.read_text(encoding="utf-8"))
+    n = len(data.get("refresh", {}))
+    data["access"], data["refresh"] = {}, {}
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    print(f"Revoked {n} refresh token(s). Start the server again, then reconnect the client.")
+    return 0
 
 
 def main() -> None:
-    """Entry point for the schedule-mcp command."""
-    if len(sys.argv) > 1:
-        if sys.argv[1] == "auth":
-            from .auth import run_auth_command
+    args = sys.argv[1:]
+    cmd = args[0] if args else "serve"
 
-            raise SystemExit(run_auth_command())
-        print(
-            f"schedule-mcp: unknown argument {sys.argv[1]!r}. Run with no "
-            f"arguments to serve, or `schedule-mcp auth` to sign in to Google.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
+    if cmd == "auth":
+        from .auth import run_auth_command
 
-    print("schedule-mcp: starting up...", file=sys.stderr)
+        raise SystemExit(run_auth_command(args[1] if len(args) > 1 else None))
+    if cmd == "check":
+        raise SystemExit(_check())
+    if cmd == "oauth-setup":
+        raise SystemExit(_oauth_setup())
+    if cmd == "oauth-revoke":
+        raise SystemExit(_oauth_revoke())
+    if cmd not in ("serve", "serve-http"):
+        print(f"schedule-mcp: unknown command {cmd!r}. See `schedule-mcp --help`."
+              if cmd not in ("-h", "--help") else __doc__, file=sys.stderr)
+        raise SystemExit(0 if cmd in ("-h", "--help") else 2)
+
+    http = cmd == "serve-http"
+    print(f"schedule-mcp: starting ({'streamable HTTP' if http else 'stdio'})...", file=sys.stderr)
+    mcp = create_server(http=http)
     try:
-        mcp.run()
+        mcp.run(transport="streamable-http" if http else "stdio")
     except KeyboardInterrupt:
         pass
     finally:

@@ -1,0 +1,12 @@
+.env
+*.env
+.venv
+.git
+.pytest_cache
+**/__pycache__
+docs
+tests
+projects.toml
+*.private.md
+google_token*.json
+google_credentials.json

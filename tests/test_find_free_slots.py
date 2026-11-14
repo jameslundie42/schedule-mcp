@@ -1,4 +1,4 @@
-"""Pin the behaviour of ``clients.gcal.find_free_slots``.
+"""Pin the free-slot walk (``domain.logic.free_slots``, reached through the hub).
 
 This is the logic that justified keeping v1 rather than rewriting it. Phase 0
 recorded what it did with defects #1 and #2 in place; Phase 1 fixed those, so
@@ -11,8 +11,8 @@ to a naive datetime and resolved against the host's zone (defect #3); with that
 fixed, an all-day event lands at midnight in LOCAL_TIMEZONE on every machine.
 """
 
-from schedule_mcp.clients.gcal import find_free_slots
 
+from .support import PRIMARY, calendar_entry, find_free_slots
 from .gcal_fixtures import (
     DAY,
     all_day_event,
@@ -188,19 +188,43 @@ def test_unparseable_events_are_skipped_not_fatal(gcal_events):
 
 
 def test_free_slots_queries_a_single_day(gcal_events):
-    """``find_free_slots`` asks for one day, passing the date as both bounds."""
-    calls = gcal_events([])
+    """The walk asks each calendar for one local day, midnight to midnight."""
+    calls = gcal_events([], calendars=[
+        calendar_entry(PRIMARY, primary=True),
+        calendar_entry("work@example.com", "Work"),
+    ])
 
-    find_free_slots(DAY, 60, calendar_id="work@example.com")
+    find_free_slots(DAY, 60, calendars=["google/work@example.com"])
 
     assert calls == [
         {
-            "start_date": DAY,
-            "end_date": DAY,
             "calendar_id": "work@example.com",
-            "max_results": 50,
+            "time_min": stamp(DAY, "00:00"),
+            "time_max": stamp("2026-02-18", "00:00"),
         }
     ]
+
+
+def test_free_slots_check_every_selected_calendar(gcal_events):
+    """FIXES DEFECT #10. Busy time on a second calendar blocks the slot too.
+
+    v1 read only ``primary``, so a meeting on any other calendar was invisible
+    to the walker and it would offer the slot the meeting already held.
+    """
+    gcal_events(
+        {
+            PRIMARY: [timed_event("Standup", "09:00", "10:00")],
+            "work@example.com": [timed_event("Review", "10:00", "11:00")],
+            "hidden@example.com": [timed_event("Hidden", "11:00", "12:00")],
+        },
+        calendars=[
+            calendar_entry(PRIMARY, primary=True),
+            calendar_entry("work@example.com", "Work"),
+            calendar_entry("hidden@example.com", "Hidden", selected=False),
+        ],
+    )
+
+    assert find_free_slots(DAY, 60)[:2] == hourly("08:00", "11:00")
 
 
 # ---------------------------------------------------------------------------

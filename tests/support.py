@@ -61,8 +61,81 @@ class ToolRecorder:
         return decorator
 
 
-def call_tool(recorder: ToolRecorder, name: str, **kwargs) -> str:
+def call_tool(recorder: ToolRecorder, tool_name: str, /, **kwargs) -> str:
     """Invoke a recorded async tool, validating kwargs through its real input model."""
-    fn = recorder.tools[name]
-    model = fn.__annotations__["params"]
+    fn = recorder.tools[tool_name]
+    model = fn.__annotations__.get("params")
+    if model is None:  # a tool with no input model
+        return asyncio.run(fn())
     return asyncio.run(fn(model(**kwargs)))
+
+
+# ---------------------------------------------------------------------------
+# A Google transport serving hand-authored payloads
+# ---------------------------------------------------------------------------
+
+PRIMARY = "owner@example.com"
+
+
+def calendar_entry(cal_id, summary=None, *, role="owner", primary=False, selected=True):
+    """One ``calendarList`` item, as Google returns it."""
+    entry = {
+        "kind": "calendar#calendarListEntry",
+        "id": cal_id,
+        "summary": summary or cal_id,
+        "accessRole": role,
+        "selected": selected,
+    }
+    if primary:
+        entry["primary"] = True
+    return entry
+
+
+class FakeGoogleTransport:
+    """Stands in for ``clients.gcal.GoogleTransport``, recording every call."""
+
+    def __init__(self, events, calendars=None):
+        self._events = events
+        self.calendars = calendars or [calendar_entry(PRIMARY, "Personal", primary=True)]
+        self.calls: list[dict] = []
+        self.writes: list[tuple] = []
+
+    def calendar_list(self):
+        return list(self.calendars)
+
+    def events(self, calendar_id, time_min, time_max, max_results=2500, query=None):
+        self.calls.append({"calendar_id": calendar_id, "time_min": time_min.isoformat(),
+                           "time_max": time_max.isoformat()})
+        if isinstance(self._events, Exception):
+            raise self._events
+        if isinstance(self._events, dict):
+            return list(self._events.get(calendar_id, []))
+        return list(self._events)
+
+    def get(self, calendar_id, event_id):
+        pool = self._events.get(calendar_id, []) if isinstance(self._events, dict) else self._events
+        for ev in pool:
+            if ev.get("id") == event_id:
+                return ev
+        raise KeyError(event_id)
+
+    def insert(self, calendar_id, body, send_updates):
+        self.writes.append(("insert", calendar_id, body, send_updates))
+        return {"id": "new-event", "iCalUID": "new@google.com", "status": "confirmed",
+                "organizer": {"self": True}, **body}
+
+    def patch(self, calendar_id, event_id, body, send_updates):
+        self.writes.append(("patch", calendar_id, event_id, body, send_updates))
+        return {**self.get(calendar_id, event_id), **body}
+
+    def delete(self, calendar_id, event_id, send_updates):
+        self.writes.append(("delete", calendar_id, event_id, send_updates))
+
+
+def find_free_slots(date, duration_minutes, earliest_hour=8, latest_hour=20, calendars=None):
+    """The hub's free-slot walk, as the tests call it."""
+    from schedule_mcp.domain.logic import parse_date
+    from schedule_mcp.hub import get_hub
+
+    return get_hub().free_slots(parse_date(date), duration_minutes, earliest_hour,
+                                latest_hour, calendars).items

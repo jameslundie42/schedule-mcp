@@ -1,120 +1,87 @@
-"""Shared fixtures for the suite that pins v1 behaviour.
+"""Shared fixtures. Nothing here touches the network.
 
-Nothing here touches the network. ``schedule_mcp.server`` is deliberately never
-imported: it calls ``load_dotenv()`` at import time, which would pull the real
-``.env`` -- including LOCAL_TIMEZONE and live credentials -- into the tests.
+Since Phase 2 the hand-authored Google payloads in ``gcal_fixtures`` reach the
+logic the way live data does: through ``GoogleProvider.normalize`` into domain
+objects, then through the hub's merge. So the expectations that pinned v1's
+walkers now also pin the normalization in front of them.
+
+``schedule_mcp.server`` is deliberately never imported: it calls
+``load_dotenv()`` at import time, which would pull the real ``.env`` --
+including LOCAL_TIMEZONE and live credentials -- into the tests.
 """
 
 import json
 
 import pytest
 
-from schedule_mcp.clients import gcal
-from schedule_mcp.tools import schedule as schedule_tools
+from schedule_mcp.hub import Hub, set_hub
+from schedule_mcp.providers.google import GoogleProvider
 
 from .gcal_fixtures import LOCAL_TZ_NAME
-from .support import ToolRecorder
+from .support import FakeGoogleTransport, ToolRecorder, call_tool
 
 
 @pytest.fixture(autouse=True)
 def local_timezone(monkeypatch):
-    """Pin LOCAL_TIMEZONE for every test so the host's own setting cannot leak in.
-
-    Tests that need a host-relative zone call ``monkeypatch.setenv`` again.
-    """
+    """Pin LOCAL_TIMEZONE for every test so the host's own setting cannot leak in."""
     monkeypatch.setenv("LOCAL_TIMEZONE", LOCAL_TZ_NAME)
 
 
-@pytest.fixture
-def gcal_events(monkeypatch):
-    """Install a canned payload behind ``gcal.get_events``.
+@pytest.fixture(autouse=True)
+def no_hub_leaks():
+    yield
+    set_hub(None)
 
-    Returns the list the fake records calls into, so a test can assert what
-    ``find_free_slots`` asked Google for.
+
+def install_google(events, calendars=None, **hub_kwargs):
+    """A hub over one Google account whose transport serves ``events``.
+
+    ``events`` is a list (served from every calendar the test reads), a dict of
+    calendar id -> list, or an exception to raise from every events call.
     """
+    transport = FakeGoogleTransport(events, calendars)
+    hub = Hub(calendars=[GoogleProvider(account="google", transport=transport)], **hub_kwargs)
+    set_hub(hub)
+    return hub, transport
 
-    def _install(events):
-        calls = []
 
-        def fake_get_events(start_date, end_date, calendar_id=gcal.DEFAULT_CALENDAR_ID,
-                            max_results=50):
-            calls.append(
-                {
-                    "start_date": start_date,
-                    "end_date": end_date,
-                    "calendar_id": calendar_id,
-                    "max_results": max_results,
-                }
-            )
-            return list(events)
+def run_tool(register, name, **kwargs):
+    recorder = ToolRecorder()
+    register(recorder)
+    raw = call_tool(recorder, name, **kwargs)
+    return raw if raw.startswith("Error") else json.loads(raw)
 
-        monkeypatch.setattr(gcal, "get_events", fake_get_events)
-        return calls
 
+@pytest.fixture
+def gcal_events():
+    """Install a canned Google payload; returns the transport's call log."""
+    def _install(events, calendars=None):
+        _, transport = install_google(events, calendars)
+        return transport.calls
     return _install
 
 
 @pytest.fixture
-def week_overview(monkeypatch):
-    """Run ``schedule_week_overview`` over a canned payload, returning parsed JSON.
-
-    Returns the list the fake records calls into, alongside the result, so a
-    test can assert which week the tool asked Google for.
-    """
-    from .support import call_tool
+def week_overview():
+    """Run ``schedule_week_overview`` over a canned payload, returning parsed JSON."""
+    from schedule_mcp.tools.schedule import register_schedule_tools
 
     def _run(events, date=None):
-        calls = []
-
-        if isinstance(events, Exception):
-            def fake_get_events(*args, **kwargs):
-                raise events
-        else:
-            def fake_get_events(start_date, end_date, *args, **kwargs):
-                calls.append({"start_date": start_date, "end_date": end_date})
-                return list(events)
-
-        monkeypatch.setattr(schedule_tools, "get_events", fake_get_events)
-
-        recorder = ToolRecorder()
-        schedule_tools.register_schedule_tools(recorder)
+        _, transport = install_google(events)
         kwargs = {"date": date} if date is not None else {}
-        raw = call_tool(recorder, "schedule_week_overview", **kwargs)
-        result = raw if raw.startswith("Error") else json.loads(raw)
-        return result, calls
+        return run_tool(register_schedule_tools, "schedule_week_overview", **kwargs), transport.calls
 
     return _run
 
 
 @pytest.fixture
-def conflicts(monkeypatch):
-    """Run ``schedule_find_conflicts`` over a canned payload, returning parsed JSON.
+def conflicts():
+    """Run ``schedule_find_conflicts`` over a canned payload, returning parsed JSON."""
+    from schedule_mcp.tools.schedule import register_schedule_tools
 
-    ``tools/schedule.py`` binds ``get_events`` at import, so the patch has to
-    land on that module rather than on ``clients.gcal``.
-    """
-    from .support import call_tool
-
-    def _run(events, start_date="2026-02-17", end_date="2026-02-17",
-             calendar_id="primary"):
-        if isinstance(events, Exception):
-            def fake_get_events(*args, **kwargs):
-                raise events
-        else:
-            def fake_get_events(*args, **kwargs):
-                return list(events)
-
-        monkeypatch.setattr(schedule_tools, "get_events", fake_get_events)
-
-        recorder = ToolRecorder()
-        schedule_tools.register_schedule_tools(recorder)
-        raw = call_tool(
-            recorder,
-            "schedule_find_conflicts",
-            start_date=start_date,
-            end_date=end_date,
-            calendar_id=calendar_id,
-        )
-        return raw if raw.startswith("Error") else json.loads(raw)
+    def _run(events, start_date="2026-02-17", end_date="2026-02-17"):
+        install_google(events)
+        return run_tool(register_schedule_tools, "schedule_find_conflicts",
+                        start_date=start_date, end_date=end_date)
 
     return _run

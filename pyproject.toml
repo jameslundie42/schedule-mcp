@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "schedule-mcp"
-version = "0.1.0"
-description = "MCP server for schedule management via Google Calendar"
+version = "2.0.0"
+description = "MCP schedule hub over Nextcloud, Google Calendar and Trilium"
 requires-python = ">=3.11"
 dependencies = [
     "mcp[cli]>=1.0.0",
@@ -17,6 +17,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "httpx>=0.27.0",
     "tzdata>=2024.1",
+    "icalendar>=6.0",
 ]
 
 [dependency-groups]

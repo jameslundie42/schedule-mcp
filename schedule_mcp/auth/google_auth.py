@@ -32,6 +32,13 @@ SCOPES = ["https://www.googleapis.com/auth/calendar"]
 AUTH_COMMAND = "schedule-mcp auth"
 
 
+def auth_command(label: Optional[str] = None) -> str:
+    """The command that signs ``label`` in; the bare form for the default account."""
+    if label is None or label == default_account_label():
+        return AUTH_COMMAND
+    return f"{AUTH_COMMAND} {label}"
+
+
 class GoogleAuthError(RuntimeError):
     """Google credentials are missing, unusable, or can no longer be refreshed.
 
@@ -45,9 +52,38 @@ def _resolve_path(path_str: str) -> Path:
     return Path(path_str).expanduser().resolve()
 
 
-def token_path() -> Path:
+def _is_default(label: Optional[str]) -> bool:
+    return label is None or label == default_account_label()
+
+
+def default_account_label() -> str:
+    """The first configured Google account. It keeps the unsuffixed variables."""
+    accounts = [a.strip() for a in os.environ.get("GOOGLE_ACCOUNTS", "google").split(",")
+                if a.strip()]
+    return accounts[0] if accounts else "google"
+
+
+def _suffix(label: str) -> str:
+    return "".join(ch if ch.isalnum() else "_" for ch in label).upper()
+
+
+def token_path(label: Optional[str] = None) -> Path:
+    """The token file for one Google account.
+
+    The first account in ``GOOGLE_ACCOUNTS`` reads ``GOOGLE_TOKEN_FILE``, as a
+    single-account install always has. Any other reads
+    ``GOOGLE_TOKEN_FILE_<LABEL>``, defaulting to a file named after the label,
+    so adding an account never overwrites the first one's token.
+    """
+    if _is_default(label):
+        return _resolve_path(
+            os.environ.get("GOOGLE_TOKEN_FILE", "~/.schedule_mcp/google_token.json")
+        )
     return _resolve_path(
-        os.environ.get("GOOGLE_TOKEN_FILE", "~/.schedule_mcp/google_token.json")
+        os.environ.get(
+            f"GOOGLE_TOKEN_FILE_{_suffix(label)}",
+            f"~/.schedule_mcp/google_token_{label}.json",
+        )
     )
 
 
@@ -64,7 +100,7 @@ def _save(creds: Credentials, path: Path) -> None:
     path.write_text(creds.to_json())
 
 
-def get_google_credentials() -> Credentials:
+def get_google_credentials(label: Optional[str] = None) -> Credentials:
     """
     Load the saved Google OAuth2 credentials, refreshing them if they expired.
 
@@ -78,12 +114,13 @@ def get_google_credentials() -> Credentials:
     Raises:
         GoogleAuthError: If no usable token exists or the refresh was refused.
     """
-    path = token_path()
+    path = token_path(label)
+    command = auth_command(label)
 
     if not path.exists():
         raise GoogleAuthError(
             f"No Google token found at {path}. "
-            f"Run `{AUTH_COMMAND}` to sign in; it opens a browser once and saves "
+            f"Run `{command}` to sign in; it opens a browser once and saves "
             f"the token there."
         )
 
@@ -92,7 +129,7 @@ def get_google_credentials() -> Credentials:
     except ValueError as e:
         raise GoogleAuthError(
             f"The Google token at {path} could not be read ({e}). "
-            f"Run `{AUTH_COMMAND}` to replace it."
+            f"Run `{command}` to replace it."
         ) from e
 
     if creds.valid:
@@ -101,7 +138,7 @@ def get_google_credentials() -> Credentials:
     if not (creds.expired and creds.refresh_token):
         raise GoogleAuthError(
             f"The Google token at {path} is not valid and carries no refresh "
-            f"token, so it cannot be renewed. Run `{AUTH_COMMAND}` to sign in again."
+            f"token, so it cannot be renewed. Run `{command}` to sign in again."
         )
 
     try:
@@ -111,14 +148,14 @@ def get_google_credentials() -> Credentials:
             f"Google refused to refresh the saved token ({e}). A refresh token "
             f"that has gone unused for six months is invalidated, and revoking "
             f"the app's access does the same immediately. "
-            f"Run `{AUTH_COMMAND}` to sign in again."
+            f"Run `{command}` to sign in again."
         ) from e
 
     _save(creds, path)
     return creds
 
 
-def run_auth_flow() -> Path:
+def run_auth_flow(label: Optional[str] = None) -> Path:
     """
     Run the interactive OAuth consent flow and save the resulting token.
 
@@ -143,12 +180,12 @@ def run_auth_flow() -> Path:
     flow = InstalledAppFlow.from_client_secrets_file(str(secrets), SCOPES)
     creds = flow.run_local_server(port=0)
 
-    path = token_path()
+    path = token_path(label)
     _save(creds, path)
     return path
 
 
-def signed_in_account() -> Optional[str]:
+def signed_in_account(label: Optional[str] = None) -> Optional[str]:
     """The account the saved token belongs to, or None if it cannot be read.
 
     The primary calendar's ID *is* the account's email address, so this needs
@@ -158,7 +195,7 @@ def signed_in_account() -> Optional[str]:
     """
     try:
         return (
-            get_calendar_service()
+            get_calendar_service(label)
             .calendars()
             .get(calendarId="primary")
             .execute()
@@ -168,20 +205,20 @@ def signed_in_account() -> Optional[str]:
         return None
 
 
-def run_auth_command() -> int:
+def run_auth_command(label: Optional[str] = None) -> int:
     """Back ``schedule-mcp auth``. Returns the process exit code."""
     # There is one token file, so signing in as a second account replaces the
     # first rather than joining it. Say so, rather than letting the swap be
     # something you notice later from a half-empty week.
-    replacing = token_path().exists()
+    replacing = token_path(label).exists()
 
     try:
-        path = run_auth_flow()
+        path = run_auth_flow(label)
     except GoogleAuthError as e:
         print(f"schedule-mcp auth: {e}", file=sys.stderr)
         return 1
 
-    account = signed_in_account()
+    account = signed_in_account(label)
     who = f"as {account}" if account else "(account name unavailable)"
 
     if replacing:
@@ -200,12 +237,12 @@ def run_auth_command() -> int:
     return 0
 
 
-def get_calendar_service():
+def get_calendar_service(label: Optional[str] = None):
     """
     Build and return an authenticated Google Calendar API service object.
 
     Returns:
         Google Calendar API Resource object ready for API calls.
     """
-    creds = get_google_credentials()
+    creds = get_google_credentials(label)
     return build("calendar", "v3", credentials=creds)

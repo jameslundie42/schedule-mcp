@@ -1,6 +1,6 @@
 # schedule-mcp v2 — Architecture & Migration Plan
 
-**Status:** proposed, not started
+**Status:** built through Phase 5 (2026-11-13); Phase 3's live gate and Phase 6 cutover outstanding — see `docs/STATUS.md`
 **Baseline:** commit `e5a14e0`, v1 (Google Calendar + Notion)
 
 **Owner key**
@@ -52,6 +52,15 @@ The split is exact, and worth stating as a rule rather than a mood:
 **Tasks are untouched by this.** They have no other home: Google Tasks was never in scope, has no `CATEGORIES` equivalent to carry `project` under D6, and Notion is deleted. So VTODOs still write to Nextcloud, and Phase 3 still returns tasks to the server as planned. "Read-only aggregator" describes what Nextcloud is for *calendars*, not what it is.
 
 **The trigger is a person, not a date.** The flip back to D3 in full happens when the partner's Nextcloud calendar account exists — tracked as an `[ME]` item in `docs/STATUS.md`. It is written down because the failure mode here is not disagreement, it is drift: an interim arrangement that nobody revisits becomes the architecture by default, and this particular one inverts the data-sovereignty argument that motivates v2 at all. Staying on Google past the trigger should be a decision someone makes, not one that happens.
+
+**Second correction, 2026-11-13 — the flip happened; events write to Nextcloud again.** The trigger named above was met: the partner has a Nextcloud account on the server, with a calendar in use. The operator chose the flip rather than staying on Google, so D3 holds in full again and the interim table above is history:
+
+| | Read from | Written to |
+| --- | --- | --- |
+| **Events** | Nextcloud + Google, merged | **Nextcloud** (`EVENT_WRITE_CALENDAR`) — or a project's own `write_calendar` |
+| **Tasks** | Nextcloud | **Nextcloud** |
+
+Google stays merged and read-write for **its own** events (D10): an update or delete routes back to the account the event came from, so a Gmail-organized event is still edited in Gmail. What changes is only where a *new* event lands, and that is configuration (`EVENT_WRITE_CALENDAR`), not code — so this decision is reversible by editing one line, which is the property the first correction asked for. Invitations from a Nextcloud event go out through Nextcloud's own mail (iMIP); the server sets `ORGANIZER` to the account's own address, since Nextcloud only sends for an organizer that matches it.
 
 **What this does not change.** D10 still holds — Google is merged in-server, read-write, multi-account, routed not mirrored — and it is what makes this interim possible at all. Had Google been subscribed into Nextcloud instead, "write events to Google" would have had nowhere to land. D10's dedup rule also simplifies while this holds: *keep the writable copy* resolves to *keep Google* for every doubled calendar the operator owns, because the Nextcloud side is read-only by policy and not merely by subscription.
 
@@ -171,6 +180,17 @@ Three consequences, each cheap now and expensive after records exist:
 
 The provider interface therefore has to support **multiple instances of one provider type**, not one instance per type. That is a shape decision, and it is the reason this is a decision rather than a preference: retrofitting it after `NextcloudProvider` and `GoogleProvider` exist as singletons is a rewrite of the interface, not an addition to it.
 
+### D11 — A hosted mode, for clients that cannot start a local process.
+
+Settled 2026-11-13. The operator's morning summary runs as a **cloud-scheduled routine**, which cannot spawn a stdio server on the operator's machine, and the notes backend is reachable only on the operator's private network. So the same server gains a second transport: **streamable HTTP**, run beside the backends and published through the operator's existing TLS reverse proxy. Stdio stays the default and is unchanged.
+
+**Authentication is OAuth, and the server is its own authorization server.** claude.ai custom connectors authenticate to a remote MCP server with OAuth only — there is no static-token option — so the choice was between delegating to an external identity provider and embedding a minimal one. Embedding won: the MCP SDK supplies every protocol endpoint (metadata, dynamic client registration, authorize, token, revoke, PKCE), leaving storage and consent, and an external provider would have added an interop dependency the operator cannot debug from the client side. The consequences, each deliberate:
+
+1. **One owner, two factors.** Consent is a sign-in page wanting a password (scrypt hash in the env file) *and* a TOTP code. Five failures lock it for 15 minutes; a TOTP code works once.
+2. **Registration is fenced.** Dynamic registration only accepts redirect URIs on an allow-list — claude.ai's callback by default — so a stranger cannot register a client that sends authorization codes elsewhere.
+3. **Tokens persist, hashed.** A restart must not silently break a routine that runs while nobody watches, so clients and tokens live in one state file (mode 600), as SHA-256 hashes. Refresh tokens rotate; revoking one drops its whole family.
+4. **This publishes a door to the notes, not the notes.** The notes backend itself stays private. What becomes reachable is this server's tool surface, whose notes half is read-only and fenced to one subtree (Phase 4). That is a real widening of exposure, and it is accepted for the morning routine — recorded here so it is not mistaken for an accident.
+
 ---
 
 ## 3. Target architecture
@@ -220,6 +240,8 @@ The freedom stops at titles. Anywhere a project is named as a *value* — `CATEG
 It is on `Event` and not on `Task` because tasks have one source today — Nextcloud, per D3 — and inventing a field with one legal value is not future-proofing, it is clutter. Add it to `Task` when a second task-bearing backend appears, which is a schema change worth making then rather than guessing at now.
 
 `all_day` is explicit rather than inferred from whether a datetime parsed — see defect #2.
+
+**All-day ends are inclusive at the edge, exclusive inside.** Both specs store an all-day event's end as the *exclusive* midnight after its last day, and the domain object keeps it that way so the walkers need no special case. Tool output and `events_create` input use the *last day, inclusive*, because an exclusive end reads as one day too many to a person or a model — a one-day birthday ending "tomorrow" is how double-booked mornings start. The conversion lives in exactly two places: `format_span` on the way out and `_span` in `tools/events.py` on the way in.
 
 **`busy` is the Free/Busy toggle, and it is not a Google concept.** It is iCalendar's `TRANSP` (RFC 5545 §3.8.2.7), which Google renders as `transparency` and which a CalDAV VEVENT carries directly. Both specs default to `OPAQUE`, and both omit the property when the event is busy — so an absent value means busy, the predicate tests for `transparent` rather than for `opaque`, and it reads identically on both backends. Phase 1 wrote it against Google; Phase 3 should be able to lift it onto Nextcloud unchanged, and CalDAV's `free-busy-query` REPORT honors the same property server-side.
 
@@ -370,30 +392,30 @@ Defects 1–3 die naturally in Phase 3 if the Nextcloud free/busy path replaces 
 
 ## 7. Tool surface: before → after
 
-v1 has 17 tools. v2 has fewer, despite doing more, because D5 collapses the appointment/event duality.
+v1 had 17 tools. v2 has 17 too, doing much more, and — the property D7 cares about — the count **does not grow** with the number of projects or accounts: `project` and calendar ids are parameters.
 
-| v1 | v2 |
+| v1 | v2 (built 2026-11-13) |
 |---|---|
-| `gcal_list_calendars` | `calendars_list` |
-| `gcal_get_events` | `events_list` |
-| `gcal_create_event` | `events_create` |
-| `gcal_update_event` | `events_update` |
+| `gcal_list_calendars` | `calendars_list` — every account, with task lists |
+| `gcal_get_events` | `events_list` — merged, deduped; `detail` replaces a separate get |
+| `gcal_create_event` | `events_create` — attendees and invitations |
+| `gcal_update_event` | `events_update` — routed back to the source account |
 | `gcal_delete_event` | `events_delete` |
-| `gcal_find_free_slots` | `slots_find` |
-| `notion_get_appointments` | *folded into* `events_list` |
-| `notion_create_appointment` | *folded into* `events_create` |
-| `notion_update_appointment` | *folded into* `events_update` |
+| `gcal_find_free_slots` | `slots_find` — every selected calendar |
+| `notion_get_appointments` / `create` / `update` | *folded into* `events_*` (D5) |
 | `notion_get_appointment_by_gcal_id` | *gone — D5* |
 | `notion_get_tasks` | `tasks_list` |
-| `notion_get_overdue_tasks` | `tasks_overdue` |
-| `notion_create_task` | `tasks_create` |
-| `notion_update_task` | `tasks_update` |
-| `schedule_week_overview` | `schedule_week_overview` |
-| `schedule_task_block` | `schedule_task_block` |
+| `notion_get_overdue_tasks` | *folded into* `tasks_list` as `overdue: true` |
+| `notion_create_task` / `update_task` | `tasks_create` / `tasks_update` |
+| `schedule_week_overview` | `schedule_week_overview` — tasks are back |
+| `schedule_task_block` | `schedule_task_block` — takes a `task_id` |
 | `schedule_find_conflicts` | `schedule_find_conflicts` |
+| — | `schedule_day_brief` — one call for a morning summary |
 | — | `projects_list` |
+| — | `project_context` — registry, Trilium home note, open tasks, upcoming events |
+| — | `notes_search`, `notes_get` — Trilium, read-only, fenced (Phase 4) |
 
-Every `events_*` and `tasks_*` tool takes an optional `project` filter and an optional `source` filter.
+`tasks_overdue` became a filter rather than a tool, and `events_get` was never added (`events_list` with `detail` covers it): both would have been tools that exist to save one parameter.
 
 ---
 
@@ -401,6 +423,7 @@ Every `events_*` and `tasks_*` tool takes an optional `project` filter and an op
 
 - ~~**Google's role once Nextcloud is live.**~~ **RESOLVED 2026-09-01 — merged in-server, read-write, multi-account. See D10.** The subscribe branch was rejected because a subscription is read-only, which would have foreclosed writing to a Gmail calendar and made a second Google account a swap rather than an addition. Subscriptions stay for Nextcloud's own UI, so the merge dedups by `iCalUID`.
 - **Where a shared project's events should live.** Tag-only leaves a project's audience unable to see anything the operator creates (D6), and splitting a dedicated collection out later is a move rather than a filter. The trigger is per project: revisit when that project's audience actually needs to read the calendar.
+- ~~**Vocabulary drift between the registry and live tags.**~~ **RESOLVED 2026-11-13.** By the time the registry was built, tasks already carried project tags from a separate inventory's ids, and two of them named the same project as a registry slug did, differently. The registry became the **union**, and where the two disagreed **the tag on live records won**, so nothing had to be retagged — the cheap direction, since registry entries have no records hanging off them.
 - **Project registry location.** A gitignored config file to start. Whether it moves into a Trilium note depends on how often the project list actually changes. Revisit after Phase 5.
 - **Trilium scope refinement.** The provider reads one configured subtree and nothing else. Whether that boundary needs to be finer — per-note exclusions inside the subtree, say — is not answerable until the provider exists and the shape of what it needs is visible.
 
