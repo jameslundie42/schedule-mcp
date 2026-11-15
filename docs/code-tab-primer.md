@@ -15,8 +15,8 @@
 | **Repo** | `C:\Users\Owner\source\repos\schedule_mcp` · github.com/jameslundie42/schedule-mcp (**public**) |
 | **What it is** | Personal MCP server for schedule management. FastMCP, Python ≥3.11, `uv`. |
 | **v1** | Google Calendar + Notion. 17 tools, ~1,900 first-party LOC, zero tests. |
-| **v2** | Same repo, next version. Nextcloud + Trilium replace Notion; Google stays, demoted. `project` becomes first-class so this can grow into a hub across side projects. |
-| **Running?** | **Built, not yet live.** Phases 2–5 and the hosted mode (D11) landed 2026-11-13; the live check against real Nextcloud and Trilium is the next step. Google was re-authed 2026-09-01. |
+| **v2** | Same repo, next version. Nextcloud (calendars, tasks, Notes) replaces Notion; Google stays, demoted. `project` becomes first-class so this can grow into a hub across side projects. |
+| **Running?** | **Built, not yet live.** Phases 2–5 and the hosted mode (D11) landed 2026-11-13; the live check against real Nextcloud is the next step. Trilium was dropped as a source on 2026-11-15 for Nextcloud Notes (D4 correction). Google was re-authed 2026-09-01. |
 | **Owner** | The operator (they/them). Wants a detail-and-pragmatism counterweight — push back when something won't work. |
 
 ---
@@ -54,7 +54,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 | D1 | Modify v1 in place. Not a rewrite. |
 | D2 | One server, multiple providers. **Never** a second MCP server — two servers both exposing "get my events" means the model picks one silently and returns a half-empty week. |
 | D3 | Nextcloud CalDAV is system of record for the operator's time *and* tasks (VEVENT + VTODO). Corrected 2026-09-02 to write events to Google in the interim; **flipped back 2026-11-13** once its trigger fired — new events go to `EVENT_WRITE_CALENDAR` on Nextcloud. Google's own events still route back to Google. |
-| D4 | Trilium holds context and notes only. It never becomes a second record store. |
+| D4 | Notes hold context only, never records. Since 2026-11-15 they come from one Nextcloud Notes category, not Trilium. |
 | D5 | The v1 appointment/event split **collapses**. CalDAV holds typed metadata natively, so the whole `GCal Event ID` dedup apparatus is deleted, not ported. |
 | D6 | `project` is first-class from day one. Tasks: one list + `CATEGORIES`. Events: a dedicated collection when the project has an audience — CalDAV sharing is collection-level, so a tag can never become a share. |
 | D7 | Tool surface stays fixed and provider-neutral. `project` is a **parameter, not a namespace** — tool count must not grow when a project is added. Renames happen once, in Phase 5. |
@@ -70,7 +70,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 - **Don't fork the repo.** Also considered and rejected — a fork is the greenfield option in disguise, and `schedule_mcp` is already a backend-neutral name.
 - **`schedule_week_overview` has no task keys when no task backend is configured.** It drops them rather than returning them empty, because an empty `overdue_tasks` reads as "nothing overdue" instead of "not available". Don't add them back as stubs.
 - **All-day `end` in tool output is the last day, inclusive.** The domain object stores the exclusive end both specs use; output and `events_create` input convert. Not an off-by-one — see architecture §4.
-- **A Trilium note outside the root is an error, not an empty result.** Deliberate: a scoping mistake should be loud. Don't soften it into returning nothing.
+- **A note outside the configured Notes category is an error, not an empty result.** Deliberate: a scoping mistake should be loud. Don't soften it into returning nothing.
 - **A backend failure comes back as `warnings`, not as an error.** The morning brief must degrade rather than vanish when one backend is down. Don't turn warnings into exceptions.
 - **An all-day event can still consume the whole day.** That is not defect #2 coming back. Phase 1 fixed #2 by honoring Free/Busy — iCalendar `TRANSP`, which Google renders as `transparency` — so a Free birthday leaves the day open and a Busy vacation still blocks it. Absent means Busy in both specs, so the predicate tests for `transparent` rather than for `opaque`. Don't "simplify" it into skipping all-day events: that fixes the birthday by breaking the vacation. Architecture §4, under `busy`.
 - **Don't rename tools before Phase 5.** Renames break saved prompts and muscle memory; they happen once, together with the provider work.
@@ -106,7 +106,7 @@ Do not advance past a red gate.
 | 1 — Archive + delete Notion, fix the rest | `v1.0-notion` tagged and pushed **before** the deletion commit; README History section added; ~830 lines gone; defects #1, #2, #3, #6, #7, #8 fixed with visible diffs against Phase 0 tests |
 | 2 — Domain model | Phase 0 tests still green, now against domain objects. Behavior unchanged. Wire formats no longer appear in `tools/`. |
 | 3 — Providers + Nextcloud | Week overview merges Google + Nextcloud events, plus Nextcloud tasks, **with nothing listed twice** — verified against a calendar reachable through both |
-| 4 — Trilium | Project home notes readable through the fenced provider; task/event → note links work (`project_context`) |
+| 4 — Notes | Project notes readable through the fenced provider; task/event → note links work (`project_context`) |
 | 5 — Project dimension | `project` threaded through every tool and domain object; tools renamed; README and MCP config updated in the same commit |
 | 6 — Cutover | [ME] only |
 

@@ -17,7 +17,7 @@ v2 is the same server, next version — built in this repo, not a new one.
 
 Two things change:
 
-1. **Backends.** Nextcloud and TriliumNext (self-hosted) replace Notion. Google Calendar stays, demoted to a read-mostly secondary source.
+1. **Backends.** Nextcloud (calendars, tasks, and since 2026-11-15 notes) replaces Notion. Google Calendar stays, demoted to a read-mostly secondary source. TriliumNext was the notes backend until 2026-11-15 (D4 correction).
 2. **Scope.** v1 was a personal scheduler. v2 is meant to grow into the hub across side projects — civic work, community organizing, software side projects, creative work, and whatever comes next. The project list itself lives in an untracked registry, not in this repo (D6). v2 builds the *schema* for that; the hub *views* come later.
 
 Non-goals for v2: cross-project rollup dashboards, per-project scheduling policy, ReaperMCP integration. All deferred by design.
@@ -65,9 +65,18 @@ Google stays merged and read-write for **its own** events (D10): an update or de
 **What this does not change.** D10 still holds — Google is merged in-server, read-write, multi-account, routed not mirrored — and it is what makes this interim possible at all. Had Google been subscribed into Nextcloud instead, "write events to Google" would have had nowhere to land. D10's dedup rule also simplifies while this holds: *keep the writable copy* resolves to *keep Google* for every doubled calendar the operator owns, because the Nextcloud side is read-only by policy and not merely by subscription.
 
 
-### D4 — Trilium holds context, not records.
+### D4 — Notes hold context, not records.
 
-Per-project home notes, meeting notes, research, creative drafts. Linked from tasks and events by URL or attribute. The MCP server *queries* Trilium; it never becomes a second note store.
+Per-project home notes, meeting notes, research, creative drafts. Linked from tasks and events by URL or attribute. The MCP server *queries* notes; it never becomes a second note store.
+
+**Correction (2026-11-15): the notes backend is Nextcloud Notes, not Trilium.** The operator's Trilium holds private material well beyond project context, and is due to be opened up for remote access — a reason to keep it unwired from a server with a public door (D11), not to fence it harder. So Trilium stops being a source. Project context lives in a category of the Nextcloud **Notes** app instead, and whatever should cross from Trilium gets there through a two-way sync the operator builds and runs outside this repo, which decides what is shared. What this buys and what it costs:
+
+1. **One credential fewer, no new one.** The Notes API takes the same Nextcloud app password as CalDAV. A compromised server no longer holds a full-scope token for the private notes app; it already held the Nextcloud password, so its blast radius shrinks rather than grows.
+2. **The fence keeps its shape.** One configured category (`NEXTCLOUD_NOTES_ROOT`) and everything below it, enforced on every read, out-of-scope an error. The Notes API has no scoped token and no server-side search, so the fence and the search are both in the provider.
+3. **Projects link by folder, not by id.** A project reads the sub-category named after its slug, or the one `notes_category` names. Notes ids are file ids, which a sync that rewrites files can change; folders are what a sync produces and what a person sees. The cost is the one §4 warned of for titles: renaming the folder breaks the link. `check` lists projects whose folder has no notes, so it breaks loudly.
+4. **Notes are Markdown files.** No HTML to strip, and no tree of child notes: `notes_get` lost its `include_children` flag, and `project_context` returns the folder's notes, newest first, the newest with their text.
+
+The tool surface did not change (D7): `notes_search`, `notes_get` and `project_context` keep their names. Writes stay out: with a two-way sync on the other side, a note written here would land in the private app, which is a decision to make on purpose, not a side effect.
 
 ### D5 — The appointment/event split collapses.
 
@@ -127,7 +136,7 @@ Acronyms and brand names are single tokens — `abcd`, not `a-b-c-d`. Hyphens se
 
 This revises the original D6 wording, which had the registry as a *versioned* config file in this repo. That bought an audit trail of when a slug was added or renamed, and untracking it gives that up — a real loss, accepted knowingly. The drift protection D6 actually cares about does not depend on version control: it comes from the vocabulary being closed and validated at load, which works the same whether the file is tracked or not.
 
-**Two guards for whoever writes the registry.** The vocabulary is **closed**: validation rejects any `project` value not in the list, so a typo fails loudly instead of quietly minting a ninth project. The regex above is the second guard, applied when a slug is *added* — it cannot catch a misspelling of an existing slug, only a malformed new one. Both matter, and neither substitutes for the other. Moving that registry into a Trilium note is a later option if editing without a deploy becomes worth it.
+**Two guards for whoever writes the registry.** The vocabulary is **closed**: validation rejects any `project` value not in the list, so a typo fails loudly instead of quietly minting a ninth project. The regex above is the second guard, applied when a slug is *added* — it cannot catch a misspelling of an existing slug, only a malformed new one. Both matter, and neither substitutes for the other. Moving that registry into a note is a later option if editing without a deploy becomes worth it.
 
 ### D7 — The tool surface stays fixed and provider-neutral.
 
@@ -143,7 +152,7 @@ That project's state does not live in tasks and events. It lives in a **Control 
 
 If schedule-mcp became the system of record for those items, that property breaks. The Control Doc stops being self-contained, and a project that currently rehydrates from two files would instead need a running MCP server and a reachable self-hosted box. That is a straight downgrade.
 
-So the hub federates: Nextcloud owns time and dated commitments, Trilium holds context and links, and each project's own artifacts stay authoritative for their own domain. A project can leave the hub without a migration.
+So the hub federates: Nextcloud owns time and dated commitments, notes hold context and links, and each project's own artifacts stay authoritative for their own domain. A project can leave the hub without a migration.
 
 ### D9 — Org-owned calendars stay with their owner. Google is not only legacy.
 
@@ -182,14 +191,14 @@ The provider interface therefore has to support **multiple instances of one prov
 
 ### D11 — A hosted mode, for clients that cannot start a local process.
 
-Settled 2026-11-13. The operator's morning summary runs as a **cloud-scheduled routine**, which cannot spawn a stdio server on the operator's machine, and the notes backend is reachable only on the operator's private network. So the same server gains a second transport: **streamable HTTP**, run beside the backends and published through the operator's existing TLS reverse proxy. Stdio stays the default and is unchanged.
+Settled 2026-11-13. The operator's morning summary runs as a **cloud-scheduled routine**, which cannot spawn a stdio server on the operator's machine, and the notes backend was then reachable only on the operator's private network (since the D4 correction it is Nextcloud, already public). So the same server gains a second transport: **streamable HTTP**, run beside the backends and published through the operator's existing TLS reverse proxy. Stdio stays the default and is unchanged.
 
 **Authentication is OAuth, and the server is its own authorization server.** claude.ai custom connectors authenticate to a remote MCP server with OAuth only — there is no static-token option — so the choice was between delegating to an external identity provider and embedding a minimal one. Embedding won: the MCP SDK supplies every protocol endpoint (metadata, dynamic client registration, authorize, token, revoke, PKCE), leaving storage and consent, and an external provider would have added an interop dependency the operator cannot debug from the client side. The consequences, each deliberate:
 
 1. **One owner, two factors.** Consent is a sign-in page wanting a password (scrypt hash in the env file) *and* a TOTP code. Five failures lock it for 15 minutes; a TOTP code works once.
 2. **Registration is fenced.** Dynamic registration only accepts redirect URIs on an allow-list — claude.ai's callback by default — so a stranger cannot register a client that sends authorization codes elsewhere.
 3. **Tokens persist, hashed.** A restart must not silently break a routine that runs while nobody watches, so clients and tokens live in one state file (mode 600), as SHA-256 hashes. Refresh tokens rotate; revoking one drops its whole family.
-4. **This publishes a door to the notes, not the notes.** The notes backend itself stays private. What becomes reachable is this server's tool surface, whose notes half is read-only and fenced to one subtree (Phase 4). That is a real widening of exposure, and it is accepted for the morning routine — recorded here so it is not mistaken for an accident.
+4. **This publishes a door to the notes, not the notes.** What becomes reachable is this server's tool surface, whose notes half is read-only and fenced to one category (Phase 4). That is a real widening of exposure, and it is accepted for the morning routine — recorded here so it is not mistaken for an accident. Since the D4 correction (2026-11-15) the door no longer leads to the private notes app at all: the server holds no credential for it.
 
 ---
 
@@ -201,10 +210,10 @@ tools/          MCP tool definitions. Provider-agnostic.
      |
 domain/         Event, Task, Project, FreeSlot. Normalized shapes.
      |          <-- v1's missing layer
-providers/      NextcloudProvider, GoogleProvider, TriliumProvider
+providers/      NextcloudProvider, GoogleProvider, NextcloudNotesProvider
                 Each maps its wire format to the domain model.
      |
-clients/        Thin transport: CalDAV, Google API, ETAPI.
+clients/        Thin transport: CalDAV, Google API. (Notes REST in its provider.)
 ```
 
 **The specific flaw this fixes.** `clients/notion.py` already normalizes, via `_simplify_appointment` / `_simplify_task`. `clients/gcal.py` does not — it returns raw Google dicts. So `tools/schedule.py` parses Google's wire format directly (`ev["start"].get("dateTime") or ev["start"].get("date")`), and `_slim_event()` sits in the logic layer. Normalizing the Google side to match the Notion side is the bulk of the refactor, and it's roughly 200 lines.
@@ -219,7 +228,7 @@ Task:   id, source, project, name, status, due, url, tags[],
 Event:  id, source, account, project, title, start, end, all_day,
         busy, writable, status, location, description, url,
         recurrence, external_ref
-Project: slug, display_name, trilium_note_id, task_tag,
+Project: slug, display_name, notes_category, task_tag,
          write_calendar, read_calendars[]
 ```
 
@@ -227,11 +236,11 @@ Project: slug, display_name, trilium_note_id, task_tag,
 
 **`external_ref` is not optional decoration.** The §9 case study's own reboot plan already carries authoritative task IDs — `P0.1`, `P1.2`, `P1.5`, `P2.2`, `P4.3` — living in a versioned markdown file outside this repo. A VTODO created for one of them must carry that ID back, or two systems end up both claiming to own the task's status and they drift. Same class of fix as `project`: cheap to add now, expensive once records exist.
 
-**`trilium_note_id` means Trilium note titles do not have to match anything.** The link from a project to its home note is an ID, so the note can be titled whatever reads best to a human — a full organization name for a terse slug — and can be renamed in the Trilium UI without breaking the provider. `display_name` exists for the human-facing name precisely so the slug never has to carry that job. Matching by title would be the fragile design: a rename in the UI would silently break the link, which is what stable IDs exist to prevent.
+*Superseded 2026-11-15 by the D4 correction: projects now link to a Notes folder by path, `notes_category`, defaulting to the slug. The paragraph is kept because its argument is why `check` reports a folder with no notes.* **`trilium_note_id` meant Trilium note titles did not have to match anything.** The link from a project to its home note is an ID, so the note can be titled whatever reads best to a human — a full organization name for a terse slug — and can be renamed in the Trilium UI without breaking the provider. `display_name` exists for the human-facing name precisely so the slug never has to carry that job. Matching by title would be the fragile design: a rename in the UI would silently break the link, which is what stable IDs exist to prevent.
 
-The freedom stops at titles. Anywhere a project is named as a *value* — `CATEGORIES` on a VEVENT or VTODO, or a `project` attribute on a Trilium note — it is a string match and must be the slug verbatim, case included.
+The freedom stops at titles. Anywhere a project is named as a *value* — `CATEGORIES` on a VEVENT or VTODO, or a folder name in Notes — it is a string match and must be the slug verbatim, case included.
 
-`source` (`nextcloud` | `google` | `trilium`) is carried on every record so merged views stay debuggable and writes route back to the right provider.
+`source` (`nextcloud` | `google` | `nextcloud-notes`) is carried on every record so merged views stay debuggable and writes route back to the right provider.
 
 **`writable` says whether a write can go back.** Not every merged event is editable: a calendar shared to the operator as a reader, or reached through a subscription, produces records that can be read and not changed. This is the same argument the paragraph above makes for `write_calendar` and `read_calendars[]`, applied one level down to the individual record — it is carried on the event rather than worked out at write time, because working it out at write time means discovering it *during* the write, which is the failure that argument exists to prevent. It also decides which copy survives the D10 dedup: the writable one.
 
@@ -337,10 +346,12 @@ Then fix the defects that survive: **#1, #2, #3** (free-slot and timezone bugs),
 
 **Gate:** a week overview renders events from Google and Nextcloud merged, plus tasks from Nextcloud — **with nothing listed twice**, verified against **two** calendars reachable through both: one the operator owns in Google (the writable copy must win and come back editable) and one they only read (neither copy writable, so the record must come back marked read-only).
 
-### Phase 4 — Trilium context layer  `[ME]` then `[CODE]`
+### Phase 4 — Notes context layer  `[ME]` then `[CODE]`
 
-- **[ME]** ETAPI enabled, token issued, scoping decided
-- **[CODE]** `TriliumProvider`: read project home notes, link tasks/events to notes
+- **[ME]** Notes app installed, root category and project folders made
+- **[CODE]** `NextcloudNotesProvider`: read project notes, link tasks/events to notes
+
+Built first against Trilium (2026-11-13), rebuilt against Nextcloud Notes (2026-11-15, D4 correction). The boundary below carried over unchanged, with *category* for *root note*.
 
 **Scoping boundary.** The provider reads **one configured root note and its subpages, and nothing else.** Everything outside that subtree is out of AI reach. Treat the first choice of root as provisional, refinable once the provider exists and the shape of what it actually needs is visible.
 
@@ -412,8 +423,8 @@ v1 had 17 tools. v2 has 17 too, doing much more, and — the property D7 cares a
 | `schedule_find_conflicts` | `schedule_find_conflicts` |
 | — | `schedule_day_brief` — one call for a morning summary |
 | — | `projects_list` |
-| — | `project_context` — registry, Trilium home note, open tasks, upcoming events |
-| — | `notes_search`, `notes_get` — Trilium, read-only, fenced (Phase 4) |
+| — | `project_context` — registry, the project's notes, open tasks, upcoming events |
+| — | `notes_search`, `notes_get` — Nextcloud Notes, read-only, fenced (Phase 4) |
 
 `tasks_overdue` became a filter rather than a tool, and `events_get` was never added (`events_list` with `detail` covers it): both would have been tools that exist to save one parameter.
 
@@ -424,8 +435,8 @@ v1 had 17 tools. v2 has 17 too, doing much more, and — the property D7 cares a
 - ~~**Google's role once Nextcloud is live.**~~ **RESOLVED 2026-09-01 — merged in-server, read-write, multi-account. See D10.** The subscribe branch was rejected because a subscription is read-only, which would have foreclosed writing to a Gmail calendar and made a second Google account a swap rather than an addition. Subscriptions stay for Nextcloud's own UI, so the merge dedups by `iCalUID`.
 - **Where a shared project's events should live.** Tag-only leaves a project's audience unable to see anything the operator creates (D6), and splitting a dedicated collection out later is a move rather than a filter. The trigger is per project: revisit when that project's audience actually needs to read the calendar.
 - ~~**Vocabulary drift between the registry and live tags.**~~ **RESOLVED 2026-11-13.** By the time the registry was built, tasks already carried project tags from a separate inventory's ids, and two of them named the same project as a registry slug did, differently. The registry became the **union**, and where the two disagreed **the tag on live records won**, so nothing had to be retagged — the cheap direction, since registry entries have no records hanging off them.
-- **Project registry location.** A gitignored config file to start. Whether it moves into a Trilium note depends on how often the project list actually changes. Revisit after Phase 5.
-- **Trilium scope refinement.** The provider reads one configured subtree and nothing else. Whether that boundary needs to be finer — per-note exclusions inside the subtree, say — is not answerable until the provider exists and the shape of what it needs is visible.
+- **Project registry location.** A gitignored config file to start. Whether it moves into a note depends on how often the project list actually changes. Revisit after Phase 5.
+- **Notes scope refinement.** The provider reads one configured category and nothing else. Whether that boundary needs to be finer — per-note exclusions inside the subtree, say — is not answerable until the provider exists and the shape of what it needs is visible.
 
 ---
 

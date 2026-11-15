@@ -24,8 +24,9 @@ from .config import env, resolve_path
 from .domain import Project
 
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-KNOWN_KEYS = {"display_name", "trilium_note_id", "task_tag", "task_list",
+KNOWN_KEYS = {"display_name", "notes_category", "task_tag", "task_list",
               "write_calendar", "read_calendars"}
+NOTES_CATEGORY = re.compile(r"^[^/\\]+(/[^/\\]+)*$")
 
 
 class RegistryError(ValueError):
@@ -61,12 +62,6 @@ class Registry:
     def tag_for(self, slug: str) -> str:
         return self.require(slug).tag
 
-    def by_trilium_note(self, note_id: str) -> Optional[Project]:
-        for p in self.projects.values():
-            if p.trilium_note_id == note_id:
-                return p
-        return None
-
 
 def registry_path() -> Path:
     configured = env("PROJECTS_FILE")
@@ -98,6 +93,12 @@ def parse_registry(data: dict, path: Optional[Path] = None) -> Registry:
                 f"projects.toml: {slug!r} breaks the slug rule ^[a-z0-9]+(-[a-z0-9]+)*$ "
                 "(lowercase, digits, hyphens between words).")
         body = body or {}
+        if "trilium_note_id" in body:
+            raise RegistryError(
+                f"projects.toml: [{slug}] has trilium_note_id, which is no longer read: "
+                "Trilium stopped being a source on 2026-11-15. Delete the line. Project "
+                "notes now come from the Nextcloud Notes category named after the slug, or "
+                "the one notes_category names.")
         unknown = set(body) - KNOWN_KEYS
         if unknown:
             raise RegistryError(
@@ -106,10 +107,18 @@ def parse_registry(data: dict, path: Optional[Path] = None) -> Registry:
         reads = body.get("read_calendars") or []
         if not isinstance(reads, list):
             raise RegistryError(f"projects.toml: [{slug}] read_calendars must be a list.")
+        category = body.get("notes_category") or None
+        if category is not None and (
+                not isinstance(category, str) or not NOTES_CATEGORY.match(category)
+                or any(part.strip() in ("", ".", "..") for part in category.split("/"))):
+            raise RegistryError(
+                f"projects.toml: [{slug}] notes_category must be a folder path below "
+                "NEXTCLOUD_NOTES_ROOT, like 'Website' or 'Clients/Acme', with no leading "
+                "or trailing '/'.")
         project = Project(
             slug=slug,
             display_name=body.get("display_name"),
-            trilium_note_id=body.get("trilium_note_id") or None,
+            notes_category=category,
             task_tag=body.get("task_tag") or None,
             task_list=body.get("task_list") or None,
             write_calendar=body.get("write_calendar") or None,

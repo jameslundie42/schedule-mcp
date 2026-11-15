@@ -7,14 +7,26 @@ from schedule_mcp.projects import RegistryError, load_registry, parse_registry
 
 def test_slugs_load_with_their_fields():
     reg = parse_registry({"projects": {
-        "example-project": {"display_name": "Example Project", "trilium_note_id": "abc123",
+        "example-project": {"display_name": "Example Project", "notes_category": "Clients/Example",
                     "task_list": "nextcloud/work"},
         "community-hub": {},
     }})
 
     assert sorted(reg.projects) == ["community-hub", "example-project"]
-    assert reg.get("example-project").trilium_note_id == "abc123"
+    assert reg.get("example-project").notes_folder == "Clients/Example"
+    assert reg.get("community-hub").notes_folder == "community-hub"  # defaults to the slug
     assert reg.tag_for("community-hub") == "community-hub"
+
+
+def test_a_leftover_trilium_note_id_says_what_replaced_it():
+    with pytest.raises(RegistryError, match="no longer read.*notes_category"):
+        parse_registry({"projects": {"example-project": {"trilium_note_id": "abc123"}}})
+
+
+@pytest.mark.parametrize("category", ["/Website", "Website/", "a//b", "a/../b", "..", 7])
+def test_a_notes_category_that_could_escape_or_mislead_is_refused(category):
+    with pytest.raises(RegistryError, match="notes_category"):
+        parse_registry({"projects": {"example-project": {"notes_category": category}}})
 
 
 @pytest.mark.parametrize("slug", ["Website", "web_site", "web--site", "-web", "web-", "wéb"])

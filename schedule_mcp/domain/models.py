@@ -1,6 +1,6 @@
 """The normalized shapes every provider maps into, and every tool speaks.
 
-No wire format reaches past this module: a Google dict, a VEVENT and a Trilium
+No wire format reaches past this module: a Google dict, a VEVENT and a Nextcloud
 note all become one of these before ``tools/`` sees them. See
 docs/v2-architecture.md section 4 for why each field exists.
 """
@@ -260,7 +260,7 @@ class Task:
 class Project:
     slug: str
     display_name: Optional[str] = None
-    trilium_note_id: Optional[str] = None
+    notes_category: Optional[str] = None  # below NEXTCLOUD_NOTES_ROOT; defaults to the slug
     task_tag: Optional[str] = None  # defaults to the slug
     task_list: Optional[str] = None  # default list for new tasks, a calendar ref
     write_calendar: Optional[str] = None  # a calendar ref
@@ -270,14 +270,17 @@ class Project:
     def tag(self) -> str:
         return self.task_tag or self.slug
 
+    @property
+    def notes_folder(self) -> str:
+        return self.notes_category or self.slug
+
     def to_dict(self) -> dict:
         out: dict = {"slug": self.slug}
         if self.display_name:
             out["name"] = self.display_name
         if self.task_tag and self.task_tag != self.slug:
             out["tag"] = self.task_tag
-        if self.trilium_note_id:
-            out["trilium_note_id"] = self.trilium_note_id
+        out["notes_category"] = self.notes_folder
         if self.task_list:
             out["task_list"] = self.task_list
         if self.write_calendar:
@@ -289,31 +292,25 @@ class Project:
 
 @dataclass
 class Note:
-    """A Trilium note, already checked against the configured subtree."""
+    """A Nextcloud Notes note, already checked against the configured category."""
 
     id: str
     title: str
-    type: str = "text"
-    mime: Optional[str] = None
+    category: str = ""  # below the configured root; "" is the root itself
     modified: Optional[str] = None
-    parent_ids: tuple[str, ...] = ()
-    child_ids: tuple[str, ...] = ()
-    labels: dict = field(default_factory=dict)
-    path: tuple[str, ...] = ()  # titles from just under the root down to this note
+    favorite: bool = False
     url: Optional[str] = None
     content: Optional[str] = None
     truncated: bool = False
 
     def to_dict(self, *, content: bool = False) -> dict:
         out: dict = {"id": self.id, "title": self.title}
-        if self.path:
-            out["path"] = " / ".join(self.path)
+        if self.category:
+            out["category"] = self.category
         if self.modified:
             out["modified"] = self.modified
-        if self.type != "text":
-            out["type"] = self.type
-        if self.labels:
-            out["labels"] = self.labels
+        if self.favorite:
+            out["favorite"] = True
         if self.url:
             out["url"] = self.url
         if content:

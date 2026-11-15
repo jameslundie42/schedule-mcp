@@ -1,8 +1,8 @@
-"""Project and Trilium context tools (D4, D6, D8).
+"""Project and notes context tools (D4, D6, D8).
 
 The hub points at project state; it does not absorb it (D8). These read the
-registry and the project's Trilium home note so planning starts from context,
-and leave each project's own artifacts authoritative.
+registry and the project's Nextcloud Notes category so planning starts from
+context, and leave each project's own artifacts authoritative.
 """
 
 
@@ -23,7 +23,7 @@ def register_project_tools(mcp: FastMCP) -> None:
     @mcp.tool(name="projects_list", annotations={"readOnlyHint": True, "destructiveHint": False})
     async def projects_list() -> str:
         """
-        The registered projects: slug, name, tag, Trilium home note, default
+        The registered projects: slug, name, tag, notes category, default
         task list and calendars. The slugs are the only values 'project'
         parameters accept.
         """
@@ -41,30 +41,30 @@ def register_project_tools(mcp: FastMCP) -> None:
         project: str = Field(..., description="Registered project slug.")
         days: int = Field(default=14, ge=0, le=90, description="How far ahead to list events.")
         note_chars: int = Field(default=12000, ge=0, le=100000, description=(
-            "Characters of the home note to include; 0 for titles only."))
+            "Characters of note text to include across the newest notes; 0 for titles only."))
 
     @mcp.tool(name="project_context", annotations={"readOnlyHint": True, "destructiveHint": False})
     async def project_context(params: ProjectContextInput) -> str:
         """
         Everything for planning one project, in one call: its registry entry,
-        its Trilium home note (text) and the titles of the notes under it, its
-        open tasks, and its events in the next few days.
+        the notes in its Nextcloud Notes category (newest first, the newest
+        with their text), its open tasks, and its events in the next few days.
         """
         def go(hub):
             proj = hub.registry.require(params.project)
             warnings: list[str] = []
             out: dict = {"project": proj.to_dict()}
-            if proj.trilium_note_id and hub.notes is not None:
+            if hub.notes is not None:
                 try:
-                    note = hub.note(proj.trilium_note_id, params.note_chars or 1)
-                    out["home_note"] = note.to_dict(content=params.note_chars > 0)
-                    out["child_notes"] = [c.to_dict() for c in hub.note_children(proj.trilium_note_id)]
+                    notes = hub.project_notes(proj.slug, params.note_chars)
+                    out["notes"] = [n.to_dict(content=n.content is not None) for n in notes]
+                    if not notes:
+                        warnings.append(
+                            f"No notes in category {hub.notes.root}/{proj.notes_folder}.")
                 except ProviderError as e:
-                    warnings.append(f"trilium: {e}")
-            elif proj.trilium_note_id:
-                warnings.append("Trilium is not configured, so the home note is not included.")
+                    warnings.append(f"notes: {e}")
             else:
-                warnings.append("No trilium_note_id in projects.toml for this project.")
+                warnings.append("Nextcloud Notes is not configured, so notes are not included.")
             tasks = hub.tasks(project=proj.slug, status="open")
             out["open_tasks"] = [t.to_dict() for t in tasks.items]
             warnings += tasks.warnings
@@ -78,15 +78,17 @@ def register_project_tools(mcp: FastMCP) -> None:
     # ------------------------------------------------------------------
     class NotesSearchInput(BaseModel):
         model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-        query: str = Field(..., min_length=1, description="Trilium search: words, or '#label' syntax.")
-        project: Optional[str] = Field(default=None, description="Search under this project's home note only.")
+        query: str = Field(..., min_length=1, description=(
+            "Words. A note matches when every word appears in its title, category or "
+            "text (case-insensitive)."))
+        project: Optional[str] = Field(default=None, description="Search this project's category only.")
         limit: int = Field(default=20, ge=1, le=100)
 
     @mcp.tool(name="notes_search", annotations={"readOnlyHint": True, "destructiveHint": False})
     async def notes_search(params: NotesSearchInput) -> str:
         """
-        Search Trilium notes, most recently modified first. Only notes under the
-        configured project subtree are reachable; nothing outside it is returned.
+        Search notes, most recently modified first. Only notes in the configured
+        Nextcloud Notes category are reachable; nothing outside it is returned.
         """
         def go(hub):
             notes = hub.search_notes(params.query, params.project, params.limit)
@@ -98,18 +100,13 @@ def register_project_tools(mcp: FastMCP) -> None:
         model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
         note_id: str = Field(..., description="Note id from notes_search or project_context.")
         max_chars: int = Field(default=20000, ge=100, le=200000)
-        include_children: bool = Field(default=True, description="List the notes directly under it.")
 
     @mcp.tool(name="notes_get", annotations={"readOnlyHint": True, "destructiveHint": False})
     async def notes_get(params: NotesGetInput) -> str:
         """
-        Read one Trilium note as text. A note outside the project subtree is
+        Read one note (Markdown). A note outside the configured category is
         refused with an error -- the boundary is deliberate.
         """
         def go(hub):
-            note = hub.note(params.note_id, params.max_chars)
-            out = note.to_dict(content=True)
-            if params.include_children:
-                out["children"] = [c.to_dict() for c in hub.note_children(params.note_id)]
-            return out
+            return hub.note(params.note_id, params.max_chars).to_dict(content=True)
         return await run(go, "reading the note")

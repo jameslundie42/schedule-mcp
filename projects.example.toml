@@ -25,12 +25,14 @@
 [projects.example-project]
 display_name    = "Example Project"
 
-# Trilium note ID, never a title. The link is by ID precisely so the note can be
-# renamed in the UI without breaking the provider -- see section 4.
-trilium_note_id = "abc123def456"
+# Nextcloud Notes category for this project, below NEXTCLOUD_NOTES_ROOT. Optional:
+# it defaults to the slug, so a folder `<root>/example-project` needs no line here.
+# Set it when the folder has a human name. It is a path match, case included, so
+# renaming the folder in the Notes app means changing this too; `schedule-mcp check`
+# lists projects whose category has no notes.
+notes_category  = "Example Project"
 
-# CATEGORIES value on VTODOs. A verbatim string match: case and spelling matter
-# here in a way they never do for the Trilium note's title.
+# CATEGORIES value on VTODOs. A verbatim string match: case and spelling matter.
 task_tag        = "example-project"
 
 # Where new events for this project are created. Must be a calendar you can

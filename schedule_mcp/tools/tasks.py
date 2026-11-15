@@ -87,7 +87,7 @@ def register_task_tools(mcp: FastMCP) -> None:
         due: Optional[str] = Field(default=None, description="ISO date, or datetime for a due time.")
         priority: Optional[Priority] = None
         description: Optional[str] = None
-        url: Optional[str] = Field(default=None, description="A link, e.g. to the Trilium note.")
+        url: Optional[str] = Field(default=None, description="A link, e.g. to the project's note.")
         tags: Optional[list[str]] = Field(default=None, description="Extra tags: 'manual', 'claude', 'waiting'...")
         parent_id: Optional[str] = Field(default=None, description="Task id of a parent, to make a subtask.")
 

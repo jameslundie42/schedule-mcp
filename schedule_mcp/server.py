@@ -2,8 +2,8 @@
 Schedule MCP Server
 ===================
 
-One MCP server over Nextcloud (CalDAV events and tasks), Google Calendar and
-TriliumNext (project notes): a merged week, routed writes, project context.
+One MCP server over Nextcloud (CalDAV events and tasks, Notes for project
+notes) and Google Calendar: a merged week, routed writes, project context.
 
 Commands:
     schedule-mcp                 serve over stdio (Claude Desktop / Claude Code)
@@ -25,8 +25,8 @@ from mcp.server.fastmcp import FastMCP
 from .tools import register_all
 
 INSTRUCTIONS = (
-    "Schedule hub over Nextcloud (calendars and tasks), Google Calendar and Trilium "
-    "project notes. Reads merge every account and drop duplicate copies of one event; "
+    "Schedule hub over Nextcloud (calendars, tasks and project notes) and Google "
+    "Calendar. Reads merge every account and drop duplicate copies of one event; "
     "writes go back to the account a record came from, and new events go to the "
     "configured write calendar. Use schedule_day_brief for a morning summary, "
     "schedule_week_overview for the week, project_context to plan one project, and "
@@ -140,21 +140,30 @@ def _check(list_calendars: bool = False) -> int:
         except Exception as e:  # noqa: BLE001
             print(f"FAIL  event write calendar {hub.event_write_calendar}: {e}")
             failed = True
+    in_scope = None
     if hub.notes is not None:
         try:
-            root = hub.notes.get_note(hub.notes.root, max_chars=1)
-            kids = hub.notes.children(hub.notes.root)
-            print(f"OK    trilium: root note {root.title!r}, {len(kids)} notes directly under it")
+            in_scope = hub.notes.notes_under("")
+            if in_scope:
+                print(f"OK    notes: category {hub.notes.root!r}, {len(in_scope)} notes in it and below")
+            else:
+                print(f"FAIL  notes: no notes in category {hub.notes.root!r}. Create one there in "
+                      "the Notes app (a category exists only once a note is in it), or fix "
+                      "NEXTCLOUD_NOTES_ROOT.")
+                failed = True
         except ProviderError as e:
-            print(f"FAIL  trilium: {e}")
+            print(f"FAIL  notes: {e}")
             failed = True
     else:
-        print("SKIP  trilium: not configured")
+        print("SKIP  notes: not configured (NEXTCLOUD_NOTES_ROOT)")
     print(f"INFO  projects registered: {len(hub.registry.projects)}"
           + (f" (from {hub.registry.source})" if hub.registry.source else " (no projects.toml)"))
-    missing = [p.slug for p in hub.registry.projects.values() if not p.trilium_note_id]
-    if missing and hub.notes is not None:
-        print(f"INFO  projects with no trilium_note_id: {', '.join(missing)}")
+    if in_scope:
+        cats = {n.category for n in in_scope}
+        missing = [p.slug for p in hub.registry.projects.values()
+                   if not any(c == p.notes_folder or c.startswith(p.notes_folder + "/") for c in cats)]
+        if missing:
+            print(f"INFO  projects with no notes yet: {', '.join(sorted(missing))}")
     now = datetime.now(local_tz())
     ev = hub.events(now, now + timedelta(days=7))
     print(f"INFO  events in the next 7 days: {len(ev.items)}")

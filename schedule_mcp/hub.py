@@ -75,9 +75,8 @@ class Hub:
                     setattr(p, attr, None)
             if hasattr(p, "forget_credentials"):
                 p.forget_credentials()  # picks up a re-signed-in Google token
-            if hasattr(p, "_meta"):
-                p._meta = {}
-                p._in_scope = {p.root: True}
+            if hasattr(p, "forget_cache"):
+                p.forget_cache()  # the notes index
         self._fresh_at = _time.monotonic()
 
     @property
@@ -88,7 +87,7 @@ class Hub:
         return {
             "calendar_accounts": {a: p.source for a, p in self.providers.items()},
             "tasks": self.task_provider.account if self.task_provider else None,
-            "notes": "trilium" if self.notes else None,
+            "notes": f"nextcloud-notes ({self.notes.root})" if self.notes else None,
             "event_write_calendar": self.event_write_calendar,
             "task_default_list": self.task_default_list,
             "projects": len(self.registry.projects),
@@ -357,25 +356,22 @@ class Hub:
 
     def _notes_or_raise(self):
         if self.notes is None:
-            raise HubError("Trilium is not configured (TRILIUM_URL, TRILIUM_ETAPI_TOKEN, "
-                           "TRILIUM_ROOT_NOTE_ID).")
+            raise HubError("Nextcloud Notes is not configured (NEXTCLOUD_NOTES_ROOT, "
+                           "alongside the Nextcloud settings).")
         return self.notes
 
     def note(self, note_id: str, max_chars: int) -> Note:
         return self._notes_or_raise().get_note(note_id, max_chars)
 
-    def note_children(self, note_id: str) -> list[Note]:
-        return self._notes_or_raise().children(note_id)
+    def project_notes(self, project: str, budget: int) -> list[Note]:
+        """A project's notes, newest first, the newest with text up to ``budget`` chars."""
+        proj = self.registry.require(project)
+        return self._notes_or_raise().notes_with_content(proj.notes_folder, budget)
 
     def search_notes(self, query: str, project: Optional[str], limit: int) -> list[Note]:
         notes = self._notes_or_raise()
-        within = None
-        if project:
-            proj = self.registry.require(project)
-            if not proj.trilium_note_id:
-                raise HubError(f"Project {project!r} has no trilium_note_id in projects.toml.")
-            within = proj.trilium_note_id
-        return notes.search(query, within=within, limit=limit)
+        folder = self.registry.require(project).notes_folder if project else ""
+        return notes.search(query, folder=folder, limit=limit)
 
     # -- validation --------------------------------------------------------
 
@@ -435,17 +431,17 @@ def build_hub() -> Hub:
                         "NEXTCLOUD_APP_PASSWORD are all needed.")
 
     notes = None
-    tr_url, tr_token, tr_root = env("TRILIUM_URL"), env("TRILIUM_ETAPI_TOKEN"), env("TRILIUM_ROOT_NOTE_ID")
-    if tr_url and tr_token and tr_root:
-        from .providers.trilium import TriliumProvider
+    notes_root = env("NEXTCLOUD_NOTES_ROOT")
+    if notes_root and nc_url and nc_user and nc_pass:
+        from .providers.nextcloud_notes import NextcloudNotesProvider
 
         try:
-            notes = TriliumProvider(tr_url, tr_token, tr_root, public_url=env("TRILIUM_PUBLIC_URL"))
+            notes = NextcloudNotesProvider(nc_url, nc_user, nc_pass, notes_root)
         except ProviderError as e:
             warnings.append(str(e))
-    elif tr_url or tr_token or tr_root:
-        warnings.append("Trilium is half-configured: TRILIUM_URL, TRILIUM_ETAPI_TOKEN and "
-                        "TRILIUM_ROOT_NOTE_ID are all needed.")
+    elif notes_root:
+        warnings.append("NEXTCLOUD_NOTES_ROOT is set but Nextcloud is not configured, so "
+                        "notes are off.")
 
     try:
         registry = load_registry()
