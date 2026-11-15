@@ -76,7 +76,16 @@ Per-project home notes, meeting notes, research, creative drafts. Linked from ta
 3. **Projects link by folder, not by id.** A project reads the sub-category named after its slug, or the one `notes_category` names. Notes ids are file ids, which a sync that rewrites files can change; folders are what a sync produces and what a person sees. The cost is the one §4 warned of for titles: renaming the folder breaks the link. `check` lists projects whose folder has no notes, so it breaks loudly.
 4. **Notes are Markdown files.** No HTML to strip, and no tree of child notes: `notes_get` lost its `include_children` flag, and `project_context` returns the folder's notes, newest first, the newest with their text.
 
-The tool surface did not change (D7): `notes_search`, `notes_get` and `project_context` keep their names. Writes stay out: with a two-way sync on the other side, a note written here would land in the private app, which is a decision to make on purpose, not a side effect.
+The tool surface did not change (D7): `notes_search`, `notes_get` and `project_context` keep their names.
+
+**Second correction (2026-11-15, the same day): notes are writable inside the category.** The first correction kept writes out because a two-way sync could carry a note written here into the private app. The operator decided that is the point: the Notes category is a sandbox whose contents are, by construction, the ones meant to be shared, and the sync on the other side decides what crosses. So the server gains `notes_create`, `notes_update` and `notes_delete` (20 tools), fenced exactly like the reads:
+
+1. **Nothing is created, changed or deleted outside the root**, and a move can only land inside it — the destination is always the root plus a relative folder, and `..` is refused.
+2. **Edits are compare-and-swap.** An update sends the etag it just read as `If-Match`, so a note the sync (or a person) changed in between is refused, not overwritten. `append` exists so running notes and logs never need a whole-text replace.
+3. **The server's own rewriting is checked.** Notes sanitizes titles and categories; a write whose result lands outside the root anyway is an error naming where it went.
+4. **Delete is the one destructive note tool**, and the instructions say to ask first. Nextcloud normally keeps the file in its trash bin. Whether a deletion here also deletes in the private app is the sync's decision, and the obvious place to be conservative.
+
+No new credential and no wider blast radius: the app password could already write every note. D4's title still holds — notes carry context, not records; tasks and events stay where D3 puts them.
 
 ### D5 — The appointment/event split collapses.
 
@@ -198,7 +207,7 @@ Settled 2026-11-13. The operator's morning summary runs as a **cloud-scheduled r
 1. **One owner, two factors.** Consent is a sign-in page wanting a password (scrypt hash in the env file) *and* a TOTP code. Five failures lock it for 15 minutes; a TOTP code works once.
 2. **Registration is fenced.** Dynamic registration only accepts redirect URIs on an allow-list — claude.ai's callback by default — so a stranger cannot register a client that sends authorization codes elsewhere.
 3. **Tokens persist, hashed.** A restart must not silently break a routine that runs while nobody watches, so clients and tokens live in one state file (mode 600), as SHA-256 hashes. Refresh tokens rotate; revoking one drops its whole family.
-4. **This publishes a door to the notes, not the notes.** What becomes reachable is this server's tool surface, whose notes half is read-only and fenced to one category (Phase 4). That is a real widening of exposure, and it is accepted for the morning routine — recorded here so it is not mistaken for an accident. Since the D4 correction (2026-11-15) the door no longer leads to the private notes app at all: the server holds no credential for it.
+4. **This publishes a door to the notes, not the notes.** What becomes reachable is this server's tool surface, whose notes half is fenced to one category (Phase 4) — read-only when D11 was written, read-write inside that category since D4's second correction. That is a real widening of exposure, and it is accepted for the morning routine — recorded here so it is not mistaken for an accident. Since the D4 correction (2026-11-15) the door no longer leads to the private notes app at all: the server holds no credential for it.
 
 ---
 
@@ -349,7 +358,7 @@ Then fix the defects that survive: **#1, #2, #3** (free-slot and timezone bugs),
 ### Phase 4 — Notes context layer  `[ME]` then `[CODE]`
 
 - **[ME]** Notes app installed, root category and project folders made
-- **[CODE]** `NextcloudNotesProvider`: read project notes, link tasks/events to notes
+- **[CODE]** `NextcloudNotesProvider`: read and write project notes inside the category, link tasks/events to notes
 
 Built first against Trilium (2026-11-13), rebuilt against Nextcloud Notes (2026-11-15, D4 correction). The boundary below carried over unchanged, with *category* for *root note*.
 
@@ -403,7 +412,7 @@ Defects 1–3 die naturally in Phase 3 if the Nextcloud free/busy path replaces 
 
 ## 7. Tool surface: before → after
 
-v1 had 17 tools. v2 has 17 too, doing much more, and — the property D7 cares about — the count **does not grow** with the number of projects or accounts: `project` and calendar ids are parameters.
+v1 had 17 tools. v2 had 17 too, doing much more, and has 20 since note writes (D4 second correction), and — the property D7 cares about — the count **does not grow** with the number of projects or accounts: `project` and calendar ids are parameters.
 
 | v1 | v2 (built 2026-11-13) |
 |---|---|
@@ -424,7 +433,8 @@ v1 had 17 tools. v2 has 17 too, doing much more, and — the property D7 cares a
 | — | `schedule_day_brief` — one call for a morning summary |
 | — | `projects_list` |
 | — | `project_context` — registry, the project's notes, open tasks, upcoming events |
-| — | `notes_search`, `notes_get` — Nextcloud Notes, read-only, fenced (Phase 4) |
+| — | `notes_search`, `notes_get` — Nextcloud Notes, fenced (Phase 4) |
+| — | `notes_create`, `notes_update`, `notes_delete` — the same fence; edits are compare-and-swap (D4 second correction) |
 
 `tasks_overdue` became a filter rather than a tool, and `events_get` was never added (`events_list` with `detail` covers it): both would have been tools that exist to save one parameter.
 

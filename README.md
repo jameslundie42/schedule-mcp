@@ -1,14 +1,14 @@
 # schedule-mcp
 
 Personal schedule hub as one MCP server. It merges **Nextcloud** (CalDAV events and
-tasks, plus project notes from the Notes app, read-only) and **Google Calendar** (any
+tasks, plus project notes from the Notes app, read and write) and **Google Calendar** (any
 number of accounts), so Claude can brief you on the day, plan a project from its notes
 and tasks, find time, and put things on the calendar.
 
 ## Architecture
 
 ```text
-tools/       17 provider-neutral MCP tools          (D7)
+tools/       20 provider-neutral MCP tools          (D7)
   |
 hub.py       merge on read, route on write, project rules   (D2, D10, D6)
   |
@@ -33,10 +33,11 @@ clients/     Google API · CalDAV (httpx) · Notes REST API (httpx, in the provi
   unregistered project is refused, so a typo cannot mint a project.
 - **Free/Busy is honored.** An event marked Free (`TRANSP:TRANSPARENT`) does not
   consume time: a birthday leaves the day open, a vacation still blocks it.
-- **Notes are read-only and fenced.** Only one configured Notes category
-  (`NEXTCLOUD_NOTES_ROOT`) and its sub-categories are readable. A note outside it is
-  an error, not an empty result. The fence is in code: the app password itself can
-  read every note.
+- **Notes are fenced.** Only one configured Notes category (`NEXTCLOUD_NOTES_ROOT`)
+  and its sub-categories can be read, created, edited, moved or deleted, and a move
+  can only land inside it. A note outside it is an error, not an empty result. An
+  edit is refused if the note changed since it was read. The fence is in code: the
+  app password itself can reach every note.
 - **Failures degrade.** An unreachable backend becomes a `warnings` entry beside the
   other backends' results, never an error in place of all of them.
 
@@ -57,6 +58,7 @@ clients/     Google API · CalDAV (httpx) · Notes REST API (httpx, in the provi
 | `tasks_list` | Tasks by project, list, status, tag, due date (`overdue: true`) |
 | `tasks_create` / `tasks_update` | Create, complete, reschedule, retag tasks |
 | `notes_search` / `notes_get` | Search and read notes inside the configured category |
+| `notes_create` / `notes_update` / `notes_delete` | Write notes there: create, retitle, replace or append, move between folders, delete |
 
 ## Setup
 
@@ -96,7 +98,7 @@ Install the **Notes** app in Nextcloud. Pick one category (a folder in the Notes
 for project notes and set `NEXTCLOUD_NOTES_ROOT` to it; it uses the Nextcloud
 credentials above. Each project reads the sub-category named after its slug, or the
 one `notes_category` names in `projects.toml`. A category exists once a note is in
-it. Notes outside the root are never returned, so anything private stays outside it.
+it. Notes outside the root are never returned or changed, so anything private stays outside it.
 
 ### Check
 

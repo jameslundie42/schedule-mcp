@@ -373,6 +373,32 @@ class Hub:
         folder = self.registry.require(project).notes_folder if project else ""
         return notes.search(query, folder=folder, limit=limit)
 
+    def _note_folder(self, project: Optional[str], category: Optional[str]) -> Optional[str]:
+        """Where a write goes, below the notes root: the project's folder, then ``category``.
+
+        None when neither is given (an update that does not move the note).
+        """
+        if project is None and category is None:
+            return None
+        base = self.registry.require(project).notes_folder if project else ""
+        return "/".join(p for p in (base, (category or "").strip("/")) if p)
+
+    def create_note(self, title: str, content: str, project: Optional[str],
+                    category: Optional[str], favorite: bool = False) -> Note:
+        folder = self._note_folder(project, category) or ""
+        return self._notes_or_raise().create_note(title, content, folder, favorite)
+
+    def update_note(self, note_id: str, *, title: Optional[str] = None,
+                    content: Optional[str] = None, append: Optional[str] = None,
+                    project: Optional[str] = None, category: Optional[str] = None,
+                    favorite: Optional[bool] = None) -> Note:
+        return self._notes_or_raise().update_note(
+            note_id, title=title, content=content, append=append,
+            folder=self._note_folder(project, category), favorite=favorite)
+
+    def delete_note(self, note_id: str) -> Note:
+        return self._notes_or_raise().delete_note(note_id)
+
     # -- validation --------------------------------------------------------
 
     def _check_projects(self, slugs: Iterable[str]) -> None:

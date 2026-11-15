@@ -54,7 +54,7 @@ Full rationale in `docs/v2-architecture.md` §2. Compressed:
 | D1 | Modify v1 in place. Not a rewrite. |
 | D2 | One server, multiple providers. **Never** a second MCP server — two servers both exposing "get my events" means the model picks one silently and returns a half-empty week. |
 | D3 | Nextcloud CalDAV is system of record for the operator's time *and* tasks (VEVENT + VTODO). Corrected 2026-09-02 to write events to Google in the interim; **flipped back 2026-11-13** once its trigger fired — new events go to `EVENT_WRITE_CALENDAR` on Nextcloud. Google's own events still route back to Google. |
-| D4 | Notes hold context only, never records. Since 2026-11-15 they come from one Nextcloud Notes category, not Trilium. |
+| D4 | Notes hold context only, never records. Since 2026-11-15 they come from one Nextcloud Notes category, not Trilium, and are writable inside it. |
 | D5 | The v1 appointment/event split **collapses**. CalDAV holds typed metadata natively, so the whole `GCal Event ID` dedup apparatus is deleted, not ported. |
 | D6 | `project` is first-class from day one. Tasks: one list + `CATEGORIES`. Events: a dedicated collection when the project has an audience — CalDAV sharing is collection-level, so a tag can never become a share. |
 | D7 | Tool surface stays fixed and provider-neutral. `project` is a **parameter, not a namespace** — tool count must not grow when a project is added. Renames happen once, in Phase 5. |

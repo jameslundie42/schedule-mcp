@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..config import local_tz
 from ..providers.base import ProviderError
@@ -110,3 +110,81 @@ def register_project_tools(mcp: FastMCP) -> None:
         def go(hub):
             return hub.note(params.note_id, params.max_chars).to_dict(content=True)
         return await run(go, "reading the note")
+
+    # ------------------------------------------------------------------
+    class NotesCreateInput(BaseModel):
+        model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+        title: str = Field(..., min_length=1, max_length=200)
+        content: str = Field(default="", description="Markdown.")
+        project: Optional[str] = Field(default=None, description="Registered project slug.")
+        category: Optional[str] = Field(default=None, description="Sub-folder, e.g. 'Meetings'.")
+        favorite: bool = False
+
+    @mcp.tool(name="notes_create",
+              annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
+    async def notes_create(params: NotesCreateInput) -> str:
+        """
+        Create a note (Markdown) in the notes category, for plans, meeting
+        notes, decisions. Folders are made as needed. Nothing can be created
+        outside the configured category. Where it goes: 'project' picks that
+        project's folder, 'category' a sub-folder (of the project's folder if
+        both are given, else of the root); neither puts it in the root itself.
+        """
+        def go(hub):
+            note = hub.create_note(params.title, params.content, params.project,
+                                   params.category, params.favorite)
+            return {"created": note.to_dict()}
+        return await run(go, "creating the note")
+
+    # ------------------------------------------------------------------
+    class NotesUpdateInput(BaseModel):
+        model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+        note_id: str = Field(..., description="Note id from notes_search, notes_get or project_context.")
+        title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+        content: Optional[str] = Field(default=None, description="Replace the whole text (Markdown).")
+        append: Optional[str] = Field(default=None, description=(
+            "Add this to the end instead, on a new line. Safer than content for logs and running notes."))
+        project: Optional[str] = Field(default=None, description="Move into this project's folder.")
+        category: Optional[str] = Field(default=None, description="Move into this sub-folder.")
+        favorite: Optional[bool] = None
+
+        @model_validator(mode="after")
+        def _one_text_change(self):
+            if self.content is not None and self.append is not None:
+                raise ValueError("Give content (replace) or append, not both.")
+            if all(v is None for v in (self.title, self.content, self.append, self.project,
+                                       self.category, self.favorite)):
+                raise ValueError("Nothing to change.")
+            return self
+
+    @mcp.tool(name="notes_update",
+              annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
+    async def notes_update(params: NotesUpdateInput) -> str:
+        """
+        Change a note: retitle, replace or append to its text, move it to
+        another folder, (un)favorite it. Only notes inside the configured
+        category, and only to places inside it. Refused if the note changed
+        since it was read; read it again and redo the change.
+        """
+        def go(hub):
+            note = hub.update_note(params.note_id, title=params.title, content=params.content,
+                                   append=params.append, project=params.project,
+                                   category=params.category, favorite=params.favorite)
+            return {"updated": note.to_dict()}
+        return await run(go, "updating the note")
+
+    # ------------------------------------------------------------------
+    class NotesDeleteInput(BaseModel):
+        model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+        note_id: str = Field(..., description="Note id.")
+
+    @mcp.tool(name="notes_delete",
+              annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True})
+    async def notes_delete(params: NotesDeleteInput) -> str:
+        """
+        Delete a note inside the configured category. Ask the user first.
+        Nextcloud normally keeps it in the Files trash bin, where it can be restored.
+        """
+        def go(hub):
+            return {"deleted": hub.delete_note(params.note_id).to_dict()}
+        return await run(go, "deleting the note")

@@ -1,4 +1,4 @@
-"""Nextcloud Notes over its REST API (v1): read-only project context (D4, Phase 4).
+"""Nextcloud Notes over its REST API (v1): project context, read and write (D4, Phase 4).
 
 Replaced the Trilium provider on 2026-11-15 (D4 correction). The operator's
 private notes app is no longer a source at all; whatever should reach this
@@ -12,10 +12,17 @@ outside it is an error rather than an empty result, so a scoping mistake is
 loud. ``Projects`` is in scope for root ``Projects``; ``Projects-old`` is not.
 
 The credential is the same Nextcloud app password the CalDAV provider uses,
-so this adds no new secret. That password can read every note, which is why
-the fence lives in code.
+so this adds no new secret. That password can read and write every note, which
+is why the fence lives in code.
 
-Writes do not exist. The hub queries notes; it never becomes a note store.
+**Writes are fenced the same way** (2026-11-15, D4 second correction). A note
+is created only inside the root, a note is updated or deleted only if it is
+inside the root when read, and a move can only land inside the root: the
+destination is always ``root + "/" + folder``, never a caller's absolute path.
+An update carries the etag read a moment earlier as ``If-Match``, so a note
+changed (or moved) in between is refused, not overwritten. The server
+sanitizes titles and categories; a write whose result lands outside the root
+anyway is reported as an error.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from .base import ProviderError
 
 NOTE_ID = re.compile(r"^[0-9]{1,19}$")
 MAX_CONTENT_FETCHES = 10
+READ_ONLY = "Nextcloud Notes: that note is read-only (shared with you without edit rights)."
 
 
 class ScopeError(ProviderError):
@@ -74,8 +82,12 @@ class NextcloudNotesProvider:
     # -- transport ---------------------------------------------------------
 
     def _get(self, path: str, params: Optional[dict] = None, *, missing: str) -> httpx.Response:
+        return self._request("GET", path, params=params, missing=missing)
+
+    def _request(self, method: str, path: str, *, missing: str, params: Optional[dict] = None,
+                 json: Optional[dict] = None, headers: Optional[dict] = None) -> httpx.Response:
         try:
-            resp = self._http.get(path, params=params)
+            resp = self._http.request(method, path, params=params, json=json, headers=headers)
         except httpx.HTTPError as e:
             raise ProviderError(f"Nextcloud Notes unreachable at {self.base}: {e}.") from e
         if resp.is_redirect:
@@ -88,6 +100,15 @@ class NextcloudNotesProvider:
                 "and NEXTCLOUD_APP_PASSWORD.")
         if resp.status_code == 404:
             raise ProviderError(missing)
+        if resp.status_code == 403:
+            raise ProviderError(READ_ONLY)
+        if resp.status_code == 412:
+            raise ProviderError("Nextcloud Notes: the note changed since it was read, so the edit "
+                                "was not applied. Read it again and redo the change.")
+        if resp.status_code == 507:
+            raise ProviderError("Nextcloud Notes: not enough free storage to save the note.")
+        if resp.status_code == 400 and method != "GET":
+            raise ProviderError("Nextcloud Notes refused the title or category (400).")
         if resp.status_code == 423:
             raise ProviderError("Nextcloud Notes: the note's file is locked; try again shortly.")
         if resp.status_code >= 400:
@@ -137,7 +158,8 @@ class NextcloudNotesProvider:
             out.append(self._to_note(meta, rel))
         return sorted(out, key=lambda n: n.modified or "", reverse=True)
 
-    def get_note(self, note_id: str, max_chars: int = 20000) -> Note:
+    def _read_in_scope(self, note_id: str) -> tuple[str, dict, str]:
+        """``(id, raw note, category below the root)``, or ScopeError."""
         note_id = str(note_id).strip()
         if not NOTE_ID.match(note_id):
             raise ProviderError(f"{note_id!r} is not a Nextcloud Notes id (a number).")
@@ -146,9 +168,13 @@ class NextcloudNotesProvider:
         if rel is None:
             # Deliberately says nothing about the note beyond that it is out of reach.
             raise ScopeError(
-                f"Note {note_id} is outside the notes category this server may read. That "
+                f"Note {note_id} is outside the notes category this server may use. That "
                 "boundary is deliberate (NEXTCLOUD_NOTES_ROOT); move the note into it if it "
                 "should be reachable.")
+        return note_id, meta, rel
+
+    def get_note(self, note_id: str, max_chars: int = 20000) -> Note:
+        note_id, meta, rel = self._read_in_scope(note_id)
         note = self._to_note(meta, rel)
         text = meta.get("content") or ""
         if len(text) > max_chars:
@@ -195,6 +221,77 @@ class NextcloudNotesProvider:
                 hits.append(self._to_note(meta, rel))
         hits.sort(key=lambda n: n.modified or "", reverse=True)
         return hits[: max(1, min(limit, 100))]
+
+    # -- writes ------------------------------------------------------------
+
+    def _category(self, folder: str) -> str:
+        folder = clean_category(folder)
+        return f"{self.root}/{folder}" if folder else self.root
+
+    def _landed(self, meta: dict, what: str) -> Note:
+        """The note a write returned, checked to still be inside the root."""
+        self.forget_cache()
+        rel = self.relative(meta.get("category", ""))
+        if rel is None:
+            raise ProviderError(
+                f"Nextcloud Notes {what} note {meta.get('id')}, but it landed in category "
+                f"{meta.get('category')!r}, outside {self.root!r} (the server rewrote the "
+                "category). Move it back in the Notes app.")
+        note = self._to_note(meta, rel)
+        note.content = meta.get("content")
+        return note
+
+    def create_note(self, title: str, content: str = "", folder: str = "",
+                    favorite: bool = False) -> Note:
+        """A new note in ``folder`` below the root (made if it does not exist)."""
+        title = (title or "").strip()
+        if not title:
+            raise ProviderError("A note needs a title.")
+        body = {"title": title, "content": content or "", "category": self._category(folder),
+                "favorite": bool(favorite)}
+        resp = self._request("POST", "notes", json=body, missing=(
+            "Nextcloud Notes API not found (404). Is the Notes app enabled?"))
+        return self._landed(resp.json(), "created")
+
+    def update_note(self, note_id: str, *, title: Optional[str] = None,
+                    content: Optional[str] = None, append: Optional[str] = None,
+                    folder: Optional[str] = None, favorite: Optional[bool] = None) -> Note:
+        """Change a note inside the root. ``append`` adds text to the end; ``folder`` moves it."""
+        if content is not None and append is not None:
+            raise ProviderError("Give content (replace) or append, not both.")
+        note_id, meta, _ = self._read_in_scope(note_id)
+        if meta.get("readonly"):
+            raise ProviderError(READ_ONLY)
+        body: dict = {}
+        if title is not None:
+            if not title.strip():
+                raise ProviderError("A note's title cannot be empty.")
+            body["title"] = title.strip()
+        if content is not None:
+            body["content"] = content
+        if append:
+            old = meta.get("content") or ""
+            sep = "" if not old or old.endswith("\n") else "\n"
+            body["content"] = old + sep + append
+        if folder is not None:
+            body["category"] = self._category(folder)
+        if favorite is not None:
+            body["favorite"] = bool(favorite)
+        if not body:
+            raise ProviderError("Nothing to change.")
+        headers = {"If-Match": meta["etag"]} if meta.get("etag") else None
+        resp = self._request("PUT", f"notes/{note_id}", json=body, headers=headers,
+                             missing="Nextcloud Notes: no such note.")
+        return self._landed(resp.json(), "updated")
+
+    def delete_note(self, note_id: str) -> Note:
+        """Delete a note inside the root; returns what it was (title, category)."""
+        note_id, meta, rel = self._read_in_scope(note_id)
+        if meta.get("readonly"):
+            raise ProviderError(READ_ONLY)
+        self._request("DELETE", f"notes/{note_id}", missing="Nextcloud Notes: no such note.")
+        self.forget_cache()
+        return self._to_note(meta, rel)
 
     # -- shaping -----------------------------------------------------------
 

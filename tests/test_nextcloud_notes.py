@@ -1,11 +1,13 @@
 """Pin the Nextcloud Notes scoping boundary (D4 correction, architecture section 5, Phase 4).
 
-One configured category and everything below it is readable; everything else
-is an error, not an empty result. Hand-authored Notes API v1 payloads behind a
-MockTransport.
+One configured category and everything below it is readable and writable;
+everything else is an error, not an empty result. Hand-authored Notes API v1
+payloads behind a MockTransport.
 """
 
 import base64
+import copy
+import json
 
 import httpx
 import pytest
@@ -39,9 +41,24 @@ AUTH = "Basic " + base64.b64encode(b"owner:app-pass").decode()
 
 
 class FakeNotesAPI:
-    def __init__(self, status=None):
+    """The Notes API over an in-memory copy of NOTES, writes included.
+
+    ``sanitize`` rewrites categories on write the way a server stripping
+    characters might, to exercise the landed-outside-the-root check.
+    """
+
+    def __init__(self, status=None, sanitize=None):
         self.status = status
+        self.sanitize = sanitize
         self.requests = []
+        self.notes = {n["id"]: {**copy.deepcopy(n), "etag": f"e{n['id']}-0", "readonly": False}
+                      for n in NOTES}
+        self.notes[1]["readonly"] = True  # shared with the owner without edit rights
+        self.next_id = 100
+
+    def _bump(self, note):
+        n, v = note["etag"].rsplit("-", 1)
+        note["etag"] = f"{n}-{int(v) + 1}"
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -52,12 +69,36 @@ class FakeNotesAPI:
         drop = set(filter(None, request.url.params.get("exclude", "").split(",")))
         shape = lambda n: {k: v for k, v in n.items() if k not in drop}  # noqa: E731
         if path == "notes":
-            return httpx.Response(200, json=[shape(n) for n in NOTES])
+            if request.method == "POST":
+                body = json.loads(request.content)
+                note = {"id": self.next_id, "etag": f"e{self.next_id}-0", "readonly": False,
+                        "modified": 1_700_001_000, "favorite": False, "content": "", **body}
+                if self.sanitize:
+                    note["category"] = self.sanitize(note["category"])
+                self.notes[self.next_id] = note
+                self.next_id += 1
+                return httpx.Response(200, json=note)
+            return httpx.Response(200, json=[shape(n) for n in self.notes.values()])
         nid = int(path.split("/")[1])
-        for n in NOTES:
-            if n["id"] == nid:
-                return httpx.Response(200, json=shape(n))
-        return httpx.Response(404, json={"message": "Note not found"})
+        note = self.notes.get(nid)
+        if note is None:
+            return httpx.Response(404, json={"message": "Note not found"})
+        if request.method == "GET":
+            return httpx.Response(200, json=shape(note))
+        if note["readonly"]:
+            return httpx.Response(403)
+        if request.method == "DELETE":
+            del self.notes[nid]
+            return httpx.Response(200)
+        if request.method == "PUT":
+            if request.headers.get("If-Match") not in (None, note["etag"]):
+                return httpx.Response(412, json=note)
+            note.update(json.loads(request.content))
+            if self.sanitize:
+                note["category"] = self.sanitize(note["category"])
+            self._bump(note)
+            return httpx.Response(200, json=note)
+        return httpx.Response(405)
 
 
 def provider(api=None, root="Projects"):
@@ -260,3 +301,161 @@ def test_notes_get_refuses_an_out_of_scope_id_through_the_tool():
         set_hub(None)
 
     assert isinstance(out, str) and "outside the notes category" in out and "SECRET" not in out
+
+
+# ---------------------------------------------------------------------------
+# Writes: the same fence, plus If-Match and a check on where a write landed
+# ---------------------------------------------------------------------------
+
+def methods(api):
+    return [r.method for r in api.requests]
+
+
+def test_create_lands_in_the_folder_below_the_root():
+    p, api = provider()
+
+    note = p.create_note("Standup", "- shipped", folder="Website/Meetings")
+
+    assert note.category == "Website/Meetings"
+    assert api.notes[note_id := int(note.id)]["category"] == "Projects/Website/Meetings"
+    assert note_id in {int(n.id) for n in p.notes_under("Website")}  # the index was refreshed
+
+
+def test_create_with_no_folder_goes_in_the_root_not_outside_it():
+    p, api = provider()
+
+    note = p.create_note("Loose", "x")
+
+    assert api.notes[int(note.id)]["category"] == "Projects"
+
+
+@pytest.mark.parametrize("folder", ["../Private", "Website/../../Private", ".."])
+def test_create_cannot_climb_out_of_the_root(folder):
+    p, api = provider()
+
+    with pytest.raises(ProviderError, match="not a notes category"):
+        p.create_note("Escape", "x", folder=folder)
+    assert "POST" not in methods(api)
+
+
+def test_a_write_the_server_rewrote_out_of_the_root_is_reported():
+    p, _ = provider(FakeNotesAPI(sanitize=lambda c: c.replace("Projects/", "Projects-")))
+
+    with pytest.raises(ProviderError, match="landed in category 'Projects-Website'"):
+        p.create_note("Odd", "x", folder="Website")
+
+
+def test_append_adds_a_line_and_sends_the_etag_it_read():
+    p, api = provider()
+
+    note = p.update_note("2", append="- tested")
+
+    assert api.notes[2]["content"] == "# Plan\nShip the deploy script, then test.\n- tested"
+    put = [r for r in api.requests if r.method == "PUT"][0]
+    assert put.headers["If-Match"] == "e2-0"
+    assert note.content.endswith("- tested")
+
+
+def test_an_edit_that_raced_another_change_is_refused_not_applied():
+    api = FakeNotesAPI()
+    original = api.handle
+
+    def racing(request):
+        response = original(request)
+        if request.method == "GET" and request.url.path.endswith("/2"):
+            api._bump(api.notes[2])  # someone saves the note right after we read it
+        return response
+
+    p = NextcloudNotesProvider("https://cloud.test", "owner", "app-pass", "Projects",
+                               transport=httpx.MockTransport(racing))
+
+    with pytest.raises(ProviderError, match="changed since it was read"):
+        p.update_note("2", content="overwrite")
+    assert api.notes[2]["content"].startswith("# Plan")
+
+
+def test_a_move_stays_inside_the_root():
+    p, api = provider()
+
+    note = p.update_note("3", folder="Archive")
+
+    assert api.notes[3]["category"] == "Projects/Archive" and note.category == "Archive"
+    with pytest.raises(ProviderError, match="not a notes category"):
+        p.update_note("3", folder="../Private")
+
+
+@pytest.mark.parametrize("call", [
+    lambda p: p.update_note("5", content="pwned"),
+    lambda p: p.update_note("6", title="pwned"),
+    lambda p: p.delete_note("5"),
+    lambda p: p.delete_note("4"),
+])
+def test_out_of_scope_notes_cannot_be_changed_or_deleted(call):
+    p, api = provider()
+
+    with pytest.raises(ScopeError):
+        call(p)
+    assert set(methods(api)) == {"GET"}
+    assert api.notes[5]["content"] == "SECRET deploy plan" and 4 in api.notes
+
+
+@pytest.mark.parametrize("call", [lambda p: p.update_note("1", content="x"), lambda p: p.delete_note("1")])
+def test_a_read_only_shared_note_is_refused_before_writing(call):
+    p, api = provider()
+
+    with pytest.raises(ProviderError, match="read-only"):
+        call(p)
+    assert set(methods(api)) == {"GET"}
+
+
+def test_delete_removes_an_in_scope_note_and_says_what_it_was():
+    p, api = provider()
+
+    gone = p.delete_note("3")
+
+    assert gone.title == "Steps" and gone.category == "Website/Deploy"
+    assert 3 not in api.notes
+    assert "3" not in {n.id for n in p.notes_under("")}
+
+
+def test_content_and_append_together_are_refused():
+    p, _ = provider()
+
+    with pytest.raises(ProviderError, match="not both"):
+        p.update_note("2", content="a", append="b")
+
+
+def test_notes_create_through_the_tool_uses_the_project_folder():
+    from schedule_mcp.hub import set_hub
+    hub, tool = notes_hub()
+    try:
+        out = tool("notes_create", title="Kickoff", content="Agenda", project="website",
+                   category="Meetings")
+    finally:
+        set_hub(None)
+
+    assert out["created"]["category"] == "Website/Meetings"
+    assert hub.notes.notes_under("Website/Meetings")[0].title == "Kickoff"
+
+
+def test_notes_update_through_the_tool_rejects_conflicting_text_changes():
+    from schedule_mcp.hub import set_hub
+    _, tool = notes_hub()
+    try:
+        with pytest.raises(ValueError, match="not both"):
+            tool("notes_update", note_id="2", content="a", append="b")
+        with pytest.raises(ValueError, match="Nothing to change"):
+            tool("notes_update", note_id="2")
+    finally:
+        set_hub(None)
+
+
+def test_notes_delete_through_the_tool_refuses_out_of_scope():
+    from schedule_mcp.hub import set_hub
+    _, tool = notes_hub()
+    try:
+        out = tool("notes_delete", note_id="5")
+    finally:
+        set_hub(None)
+
+    assert isinstance(out, str) and "outside the notes category" in out
