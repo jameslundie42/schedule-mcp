@@ -37,7 +37,7 @@ A fresh session cannot see any of this. It is deliberate, not drift.
 | What | Where | Why it matters |
 | --- | --- | --- |
 | **Backup branches** — `v2-pre-anonymize`, `v2-pre-agnostic`, `main-pre-anonymize` | local refs only | **They contain the real project and organization names.** They exist so the anonymization is reversible. **Never push them.** Delete once the public docs are settled. |
-| **`projects.toml`** | repo root, gitignored | The live project registry. Eight normalized slugs. `projects.example.toml` is its committed schema. |
+| **`projects.toml`** | repo root, gitignored | The live project registry. Fifteen normalized slugs since 2026-11-13 (architecture §8). `projects.example.toml` is its committed schema. |
 | **`docs/*.private.md`** | gitignored | Full-detail copies of the architecture doc and this file — real names, organizations, and the dated decision journal that the public architecture doc no longer carries. |
 | **The `v1.0-notion` tag** | local ref only | Points at `d86b177`, the last commit with the Notion backend intact. **Deliberately unpushed** — see the `[ME]` item. Unlike the backup branches it is safe to push; it is waiting on the `v2` branch, not being hidden. |
 
