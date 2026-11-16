@@ -318,6 +318,8 @@ The complete Notion implementation is preserved at the `v1.0-notion` tag —
 retired rather than ported to the provider interface.
 ```
 
+*The README's History has since gained a line for the D4 correction: project notes moved from TriliumNext to Nextcloud Notes on 2026-11-15.*
+
 With that in place the code is archived rather than erased, and `HEAD` stays clean. Now delete rather than port:
 
 - `clients/notion.py` (412 lines), `tools/appointments.py` (240), `tools/tasks.py` (177)
@@ -362,9 +364,9 @@ Then fix the defects that survive: **#1, #2, #3** (free-slot and timezone bugs),
 
 Built first against Trilium (2026-11-13), rebuilt against Nextcloud Notes (2026-11-15, D4 correction). The boundary below carried over unchanged, with *category* for *root note*.
 
-**Scoping boundary.** The provider reads **one configured root note and its subpages, and nothing else.** Everything outside that subtree is out of AI reach. Treat the first choice of root as provisional, refinable once the provider exists and the shape of what it actually needs is visible.
+**Scoping boundary.** The provider reads and writes **one configured category and everything below it, and nothing else.** Everything outside that subtree is out of AI reach. Treat the first choice of root as provisional, refinable once the provider exists and the shape of what it actually needs is visible.
 
-An allow-list rooted at one subtree is the right shape for this: it fails closed, so a note added anywhere else in the tree is out of reach by default rather than needing to be remembered and excluded. Enforce it in the provider as a hard boundary on every read — not as a search filter a later caller can widen — and make a request outside the subtree an error rather than an empty result, so a scoping mistake is loud.
+An allow-list rooted at one subtree is the right shape for this: it fails closed, so a note added anywhere else in the tree is out of reach by default rather than needing to be remembered and excluded. Enforce it in the provider as a hard boundary on every read and every write — not as a search filter a later caller can widen — and make a request outside the subtree an error rather than an empty result, so a scoping mistake is loud.
 
 ### Phase 5 — Project dimension + tool rename  `[CODE]`
 
@@ -377,10 +379,10 @@ An allow-list rooted at one subtree is the right shape for this: it fails closed
 
 Much reduced: with Notion deleted there is no data migration and no provider to retire.
 
-- **[ME]** enter live tasks into Nextcloud, tagging `project` on the way in. **Events go to Google** for as long as the D3 correction holds
+- **[ME]** enter live tasks and events into Nextcloud, tagging `project` on the way in. (Events went to Google under the D3 correction; since its second correction, 2026-11-13, they write to Nextcloud.)
 - **[ME]** settle where events for an audience-bearing project land — a calendar the operator owns carrying that project's tag, or a collection they own and share (§8). A read-only subscription is not an answer, since it cannot be written to
 - ~~Confirm Google's final role~~ — settled by D10: merged in-server, read-write, multi-account
-- **[ME]** the flip: once the partner's Nextcloud calendar account exists, move the event write target from Google back to Nextcloud and retire the D3 correction — or decide, deliberately, to keep it
+- ~~**[ME]** the flip: once the partner's Nextcloud calendar account exists, move the event write target from Google back to Nextcloud~~ — done 2026-11-13, the D3 second correction
 
 ---
 
@@ -472,7 +474,7 @@ Read from a project folder of ~2,000 files. Used as the stress test for the v2 s
 | The civic project has a co-lead, volunteers and a standing relationship with the partner org — a real audience | D6 corrected: shared projects get their own CalDAV collection, because CalDAV sharing is collection-level and a tag cannot be shared |
 | The partner org appears as a *counterparty* in the civic project's own checklist, despite being the parent folder on disk | Projects are multi-tagged, not nested |
 
-**Not in scope for schedule-mcp**, and worth stating so it doesn't creep in: the deliverables register, the decisions log, document version tracking, and the ~1,900-file archive. Those are Trilium's, or stay as files. The hub links to them; it does not model them.
+**Not in scope for schedule-mcp**, and worth stating so it doesn't creep in: the deliverables register, the decisions log, document version tracking, and the ~1,900-file archive. Those stay as files, or in the private notes app this server no longer reads (D4 correction). The hub links to them; it does not model them.
 
 ### The civic project — the actual calendar landscape
 
@@ -491,6 +493,6 @@ The project's official calendar is currently **empty and unused** — which is c
 
 They are separate organizations and describe themselves as siblings, but the partner org has historically sponsored the civic project and lists it as a committee on its own website. So the relationship is genuinely ambiguous, and it is stated differently depending on audience.
 
-**schedule-mcp should not try to represent that.** It is an org and comms fact, not a scheduling fact, and it belongs in the project's Trilium note where the nuance can be written in prose. Modeling org hierarchy in the scheduler would buy nothing and would force a single answer to a question that honestly has two.
+**schedule-mcp should not try to represent that.** It is an org and comms fact, not a scheduling fact, and it belongs in the project's notes, where the nuance can be written in prose. Modeling org hierarchy in the scheduler would buy nothing and would force a single answer to a question that honestly has two.
 
 The only query need — "show me everything touching both" — is already served by multi-tagging: an item touching both carries both slugs. That is the whole requirement.
