@@ -76,6 +76,20 @@ def test_nextcloud_calendars_carry_their_access_mode(dav):
     assert cals[f"google/{PRIMARY}"].primary is True
 
 
+def test_a_cached_subscription_offering_vtodo_is_not_a_task_list(dav):
+    """Live Nextcloud (2026-11-16) serves cached webcal subscriptions as plain
+    calendars, with no cs:source and no owner, advertising VEVENT and VTODO.
+    They were counted as writable-less task lists and queried on every task read."""
+    dav.add("ml-hub", "ML Hub", components=("VTODO", "VEVENT"), subscription=True)
+    hub = make_hub(dav)
+
+    cal = {c.ref: c for c in hub.calendars().items}["nextcloud/ml-hub"]
+    lists = {c.ref for c in hub.task_lists().items}
+
+    assert (cal.subscription, cal.writable, cal.has_tasks) == (True, False, False)
+    assert lists == {"nextcloud/work", "nextcloud/inbox"}
+
+
 # ---------------------------------------------------------------------------
 # The D10 merge
 # ---------------------------------------------------------------------------

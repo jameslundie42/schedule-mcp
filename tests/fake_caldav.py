@@ -129,8 +129,10 @@ class FakeCalDAV:
                      + ("<d:privilege><d:write/></d:privilege><d:privilege><d:write-content/></d:privilege>"
                         if col.writable and not col.subscription else ""))
             comps = "".join(f'<cal:comp name="{c}"/>' for c in col.components)
-            source = (f"<cs:source><d:href>https://calendar.google.com/x/{col.slug}.ics</d:href></cs:source>"
-                      if col.subscription else "")
+            # As live Nextcloud answers under WebcalCaching (2026-11-16): a cached
+            # subscription has no cs:source and no owner; owned calendars name one.
+            source = ("" if col.subscription
+                      else f"<oc:owner-principal>principals/users/{USER}</oc:owner-principal>")
             parts.append(f"""<d:response><d:href>{HOME}{col.slug}/</d:href><d:propstat><d:prop>
  <d:displayname>{escape(col.name)}</d:displayname>
  <d:resourcetype>{rtype}</d:resourcetype>

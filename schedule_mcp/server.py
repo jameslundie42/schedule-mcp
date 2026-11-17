@@ -131,15 +131,25 @@ def _check(list_calendars: bool = False) -> int:
             print(f"OK    tasks: {len(res.items)} open in {len(hub.task_lists().items)} lists")
     else:
         print("SKIP  tasks: Nextcloud not configured")
-    if hub.event_write_calendar:
+    # Every place a write can land: a calendar that cannot take the write only
+    # fails at the first create, long after setup, so check them all here.
+    targets = [("event write calendar", hub.event_write_calendar, False),
+               ("task default list", hub.task_default_list, True)]
+    for p in hub.registry.projects.values():
+        targets += [(f"project {p.slug} write_calendar", p.write_calendar, False),
+                    (f"project {p.slug} task_list", p.task_list, True)]
+    for label, ref, for_tasks in targets:
+        if not ref:
+            continue
         try:
-            _, cal = hub.resolve_calendar(hub.event_write_calendar)
-            state = "writable" if cal.writable else "NOT WRITABLE"
-            print(f"{'OK  ' if cal.writable else 'FAIL'}  event write calendar "
-                  f"{hub.event_write_calendar}: {cal.name}, {state}")
-            failed |= not cal.writable
+            _, cal = hub.resolve_calendar(ref)
+            problems = [m for m, bad in (("NOT WRITABLE", not cal.writable),
+                                         ("HOLDS NO TASKS", for_tasks and not cal.has_tasks)) if bad]
+            print(f"{'FAIL' if problems else 'OK  '}  {label} {ref}: {cal.name}, "
+                  f"{', '.join(problems) or ('writable, holds tasks' if for_tasks else 'writable')}")
+            failed |= bool(problems)
         except Exception as e:  # noqa: BLE001
-            print(f"FAIL  event write calendar {hub.event_write_calendar}: {e}")
+            print(f"FAIL  {label} {ref}: {e}")
             failed = True
     in_scope = None
     if hub.notes is not None:

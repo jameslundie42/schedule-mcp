@@ -29,6 +29,7 @@ NS = {
 # subscribed Google calendar cannot be read here, and the D10 dedup against it
 # has nothing to compare.
 WEBCAL_CACHING = {"X-NC-CalDAV-Webcal-Caching": "On"}
+_WRITE_PRIVS = {"all", "write", "write-content", "bind"}
 
 _PROPFIND_CALENDARS = """<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"
@@ -173,12 +174,17 @@ class CalDAVClient:
             enabled_text = (prop.findtext("oc:calendar-enabled", default="", namespaces=NS) or "").strip()
             owner = prop.findtext("oc:owner-principal", default=None, namespaces=NS)
             slug = unquote(href.rstrip("/").rsplit("/", 1)[-1])
+            # Under WEBCAL_CACHING, Nextcloud serves a subscription as a plain
+            # calendar: no cs:subscribed, no cs:source. What still marks it is
+            # having no owner principal and no write privilege (seen live
+            # 2026-11-16). Owned and shared calendars always name an owner.
+            cached_subscription = is_cal and not owner and not _WRITE_PRIVS.intersection(privs)
             out.append(Collection(
                 href=href,
                 slug=slug,
                 name=prop.findtext("d:displayname", default="", namespaces=NS) or slug,
                 is_calendar=is_cal,
-                subscription=subscribed or has_source,
+                subscription=subscribed or has_source or cached_subscription,
                 components=comps,
                 privileges=privs,
                 enabled=enabled_text not in ("0", "false"),
