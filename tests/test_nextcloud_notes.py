@@ -8,6 +8,7 @@ payloads behind a MockTransport.
 import base64
 import copy
 import json
+import re
 
 import httpx
 import pytest
@@ -91,7 +92,10 @@ class FakeNotesAPI:
             del self.notes[nid]
             return httpx.Response(200)
         if request.method == "PUT":
-            if request.headers.get("If-Match") not in (None, note["etag"]):
+            # As the Notes app does (Helper::getNoteWithETagCheck): If-Match is a list
+            # of entity tags, compared with the note's bare etag wrapped in quotes.
+            if_match = request.headers.get("If-Match")
+            if if_match is not None and f'"{note["etag"]}"' not in re.split(r",\s*", if_match):
                 return httpx.Response(412, json=note)
             note.update(json.loads(request.content))
             if self.sanitize:
@@ -352,7 +356,7 @@ def test_append_adds_a_line_and_sends_the_etag_it_read():
 
     assert api.notes[2]["content"] == "# Plan\nShip the deploy script, then test.\n- tested"
     put = [r for r in api.requests if r.method == "PUT"][0]
-    assert put.headers["If-Match"] == "e2-0"
+    assert put.headers["If-Match"] == '"e2-0"'  # quoted: a bare etag 412s on the live app (2026-11-16)
     assert note.content.endswith("- tested")
 
 

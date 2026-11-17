@@ -279,7 +279,10 @@ class NextcloudNotesProvider:
             body["favorite"] = bool(favorite)
         if not body:
             raise ProviderError("Nothing to change.")
-        headers = {"If-Match": meta["etag"]} if meta.get("etag") else None
+        # The JSON `etag` is a bare hash; the Notes app compares If-Match against it in
+        # quotes (HTTP's entity-tag form), so a bare one never matches and every edit 412s.
+        etag = meta.get("etag")
+        headers = {"If-Match": etag if etag.startswith('"') else f'"{etag}"'} if etag else None
         resp = self._request("PUT", f"notes/{note_id}", json=body, headers=headers,
                              missing="Nextcloud Notes: no such note.")
         return self._landed(resp.json(), "updated")
