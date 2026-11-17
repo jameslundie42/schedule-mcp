@@ -16,6 +16,16 @@ Guards worth naming: dynamic registration accepts only redirect URIs on an
 allow-list (claude.ai's callback by default), so a stranger cannot register a
 client that sends codes elsewhere; failed logins lock the page for 15 minutes
 after five tries; a TOTP code works once.
+
+Refresh tokens rotate, with a grace window: for ``REFRESH_GRACE`` seconds
+after a refresh, presenting the old refresh token again returns the *same*
+new pair rather than ``invalid_grant``. Without it, a refresh whose response
+is lost on the way back (a dropped connection, a timeout), or two requests
+refreshing at once, leaves the client holding a dead token, and the
+unattended morning routine fails until someone reconnects by hand. The pair
+is held in memory only, never written to the state file, and is replayed only
+while its refresh token is still live: once it is used or revoked, the old
+token is dead too.
 """
 
 from __future__ import annotations
@@ -48,6 +58,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 SCOPE = "schedule"
 ACCESS_TTL = 3600
 REFRESH_TTL = 90 * 86400
+REFRESH_GRACE = 60
 CODE_TTL = 300
 PENDING_TTL = 600
 LOCKOUT_FAILURES = 5
@@ -138,6 +149,8 @@ class OwnerOAuthProvider:
         self._pending: dict[str, tuple[float, str, AuthorizationParams]] = {}
         self._failures: list[float] = []
         self._last_step = -1
+        # hash of a rotated refresh token -> (grace deadline, client_id, scopes, the pair it became)
+        self._rotated: dict[str, tuple[float, str, list[str], OAuthToken]] = {}
         self._state = self._load()
 
     # -- persistence -------------------------------------------------------
@@ -173,6 +186,7 @@ class OwnerOAuthProvider:
             }
         self._codes = {k: v for k, v in self._codes.items() if v.expires_at > now}
         self._pending = {k: v for k, v in self._pending.items() if v[0] > now}
+        self._rotated = {k: v for k, v in self._rotated.items() if v[0] > now}
 
     # -- clients -----------------------------------------------------------
 
@@ -283,8 +297,16 @@ class OwnerOAuthProvider:
 
     async def load_refresh_token(self, client: OAuthClientInformationFull,
                                  refresh_token: str) -> Optional[RefreshToken]:
-        raw = self._state["refresh"].get(_hash(refresh_token))
-        if not raw or raw["client_id"] != client.client_id or raw["expires_at"] < time.time():
+        h = _hash(refresh_token)
+        raw = self._state["refresh"].get(h)
+        if raw is None:
+            replay = self._replayable(h, client.client_id)
+            if replay is None:
+                return None
+            # The SDK checks this deadline before calling exchange_refresh_token.
+            return RefreshToken(token=refresh_token, client_id=replay[1], scopes=replay[2],
+                                expires_at=int(replay[0]))
+        if raw["client_id"] != client.client_id or raw["expires_at"] < time.time():
             return None
         return RefreshToken(token=refresh_token, client_id=raw["client_id"],
                             scopes=raw["scopes"], expires_at=raw["expires_at"])
@@ -292,12 +314,28 @@ class OwnerOAuthProvider:
     async def exchange_refresh_token(self, client: OAuthClientInformationFull,
                                      refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
         with self._lock:
-            raw = self._state["refresh"].pop(_hash(refresh_token.token), None)
+            h = _hash(refresh_token.token)
+            raw = self._state["refresh"].pop(h, None)
             if raw is None:
-                raise TokenError("invalid_grant", "refresh token unknown or already used")
+                replay = self._replayable(h, client.client_id)
+                if replay is None:
+                    raise TokenError("invalid_grant", "refresh token unknown or already used")
+                return replay[3]
             self._drop_family(raw["family"])
             granted = [s for s in (scopes or raw["scopes"]) if s in raw["scopes"]] or raw["scopes"]
-            return self._issue(client.client_id, granted, raw.get("resource"))
+            token = self._issue(client.client_id, granted, raw.get("resource"))
+            self._rotated[h] = (time.time() + REFRESH_GRACE, client.client_id, raw["scopes"], token)
+            return token
+
+    def _replayable(self, old_hash: str, client_id: str):
+        """The pair a just-rotated refresh token became, if it may be handed out again:
+        inside the grace window, to the same client, and only while that pair's own
+        refresh token is still live (not yet used, not revoked)."""
+        entry = self._rotated.get(old_hash)
+        if (entry is None or entry[0] < time.time() or entry[1] != client_id
+                or _hash(entry[3].refresh_token) not in self._state["refresh"]):
+            return None
+        return entry
 
     async def load_access_token(self, token: str) -> Optional[AccessToken]:
         raw = self._state["access"].get(_hash(token))
@@ -323,6 +361,7 @@ class OwnerOAuthProvider:
         with self._lock:
             n = len(self._state["refresh"])
             self._state["access"], self._state["refresh"] = {}, {}
+            self._rotated = {}
             self._save()
         return n
 

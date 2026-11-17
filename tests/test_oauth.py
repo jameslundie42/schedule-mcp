@@ -92,7 +92,75 @@ def test_the_full_flow_issues_tokens_and_rotates_the_refresh(provider, secret):
     new = asyncio.run(provider.exchange_refresh_token(client(), refresh, []))
     assert asyncio.run(provider.load_access_token(new.access_token)) is not None
     assert asyncio.run(provider.load_access_token(token.access_token)) is None
-    assert asyncio.run(provider.load_refresh_token(client(), token.refresh_token)) is None
+    assert new.refresh_token != token.refresh_token
+
+
+def signed_in(provider, secret):
+    rid = start(provider)
+    target, _ = provider.complete_login(rid, PASSWORD, now_code(secret))
+    code = target.split("code=", 1)[1].split("&", 1)[0]
+    return asyncio.run(provider.exchange_authorization_code(
+        client(), asyncio.run(provider.load_authorization_code(client(), code))))
+
+
+def refresh_with(provider, refresh_token, who=None):
+    """What the SDK's token handler does: load, then exchange. None if the load refuses."""
+    loaded = asyncio.run(provider.load_refresh_token(who or client(), refresh_token))
+    if loaded is None:
+        return None
+    return asyncio.run(provider.exchange_refresh_token(who or client(), loaded, []))
+
+
+def test_a_refresh_retried_inside_the_grace_window_gets_the_same_pair(provider, secret):
+    """The first response was lost on the way back; the client retries with the old token."""
+    token = signed_in(provider, secret)
+    first = refresh_with(provider, token.refresh_token)
+
+    retry = refresh_with(provider, token.refresh_token)
+
+    assert (retry.access_token, retry.refresh_token) == (first.access_token, first.refresh_token)
+    assert asyncio.run(provider.load_access_token(retry.access_token)) is not None
+
+
+def test_an_old_refresh_token_is_dead_after_the_grace_window(provider, secret, monkeypatch):
+    monkeypatch.setattr(oauth, "REFRESH_GRACE", -1)
+    token = signed_in(provider, secret)
+    refresh_with(provider, token.refresh_token)
+
+    assert refresh_with(provider, token.refresh_token) is None
+
+
+def test_an_old_refresh_token_dies_once_its_successor_is_used(provider, secret):
+    token = signed_in(provider, secret)
+    first = refresh_with(provider, token.refresh_token)
+    refresh_with(provider, first.refresh_token)
+
+    assert refresh_with(provider, token.refresh_token) is None
+
+
+def test_the_grace_window_is_for_the_same_client_only(provider, secret):
+    token = signed_in(provider, secret)
+    refresh_with(provider, token.refresh_token)
+    other = OAuthClientInformationFull(client_id="other", redirect_uris=[CALLBACK])
+
+    assert refresh_with(provider, token.refresh_token, who=other) is None
+
+
+def test_revoking_the_new_pair_ends_the_grace_window(provider, secret):
+    token = signed_in(provider, secret)
+    first = refresh_with(provider, token.refresh_token)
+    asyncio.run(provider.revoke_token(asyncio.run(provider.load_access_token(first.access_token))))
+
+    assert refresh_with(provider, token.refresh_token) is None
+
+
+def test_the_grace_pair_is_never_written_to_disk(provider, secret, tmp_path):
+    token = signed_in(provider, secret)
+    first = refresh_with(provider, token.refresh_token)
+
+    raw = (tmp_path / "state.json").read_text()
+
+    assert first.access_token not in raw and first.refresh_token not in raw
 
 
 def test_tokens_survive_a_restart_and_are_stored_hashed(provider, secret, tmp_path):
