@@ -370,6 +370,19 @@ def test_completing_a_task_stamps_it(tasks):
     assert "PERCENT-COMPLETE:100" in data
 
 
+def test_an_edit_reads_uncompressed_so_its_etag_matches(tasks):
+    # The live server suffixes a gzipped GET's etag with "-gzip"; sent back as
+    # If-Match, that 412'd every task and event edit (2026-11-18).
+    hub = make_hub(tasks)
+
+    hub.update_task("nextcloud/work/t1.ics", TaskChanges(name="Renamed"))
+
+    get = [r for r in tasks.requests if r.method == "GET"][-1]
+    put = [r for r in tasks.requests if r.method == "PUT"][-1]
+    assert get.headers["Accept-Encoding"] == "identity"
+    assert not put.headers["If-Match"].endswith('-gzip"')
+
+
 def test_a_stale_write_is_refused_not_overwritten(tasks):
     hub = make_hub(tasks)
     original = tasks.collections["work"].objects["t1.ics"]

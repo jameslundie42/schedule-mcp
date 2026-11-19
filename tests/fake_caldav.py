@@ -9,6 +9,7 @@ It does not expand recurrences; the provider relies on the server for that.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 from dataclasses import dataclass, field
 from typing import Optional
@@ -85,6 +86,14 @@ class FakeCalDAV:
             if name not in col.objects:
                 return httpx.Response(404)
             data = col.objects[name]
+            if "gzip" in request.headers.get("Accept-Encoding", ""):
+                # As the live server does (seen 2026-11-18): a gzipped GET carries
+                # the ETag with "-gzip" inside the quotes, which never matches the
+                # plain ETag that If-Match is compared against.
+                return httpx.Response(200, content=gzip.compress(data.encode()), headers={
+                    "Content-Encoding": "gzip",
+                    "ETag": self.etag(data)[:-1] + '-gzip"',
+                })
             return httpx.Response(200, text=data, headers={"ETag": self.etag(data)})
         if method == "PUT":
             if not col.writable or col.subscription:

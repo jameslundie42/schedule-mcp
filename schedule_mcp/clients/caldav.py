@@ -230,7 +230,10 @@ class CalDAVClient:
 
     def get(self, slug: str, name: str) -> DavObject:
         href = self.object_href(slug, name)
-        resp = self._request("GET", href, ok=(200,))
+        # Uncompressed on purpose: the etag read here goes back as If-Match. The live
+        # server sends a gzipped response's etag as '"<hash>-gzip"', which never
+        # matches, so every edit failed with 412 (2026-11-18).
+        resp = self._request("GET", href, headers={"Accept-Encoding": "identity"}, ok=(200,))
         return DavObject(href=href, name=name, etag=resp.headers.get("ETag"), data=resp.text)
 
     def put(self, slug: str, name: str, ics: str, *, etag: Optional[str] = None,
