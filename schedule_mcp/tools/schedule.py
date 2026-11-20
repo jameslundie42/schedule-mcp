@@ -8,7 +8,8 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import local_tz
-from ..domain.logic import find_conflicts, parse_date, parse_datetime, week_bounds
+from ..domain.logic import (find_conflicts, parse_date, parse_datetime, scheduled_seconds,
+                            week_bounds)
 from ..providers.base import EventDraft
 from ._common import run, with_warnings
 
@@ -111,10 +112,8 @@ def register_schedule_tools(mcp: FastMCP) -> None:
             today = [e for e in res.items if e.start and e.start.date() <= day <= (e.end - timedelta(microseconds=1)).date()]
             later = [e for e in res.items if e.start and e.start.date() > day]
             conflicts = find_conflicts(today)
-            busy = sum(
-                ((min(e.end, _at(day, 20, tz)) - max(e.start, _at(day, 8, tz))).total_seconds()
-                 for e in today if e.busy and not e.all_day and e.end > _at(day, 8, tz)
-                 and e.start < _at(day, 20, tz)), 0.0)
+            # Cancelled events stay in "today", marked, but take no time (2026-11-16).
+            busy = scheduled_seconds(today, _at(day, 8, tz), _at(day, 20, tz))
             out = {
                 "date": day.isoformat(),
                 "weekday": day.strftime("%A"),

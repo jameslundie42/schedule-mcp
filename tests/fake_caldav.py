@@ -170,7 +170,7 @@ class FakeCalDAV:
 
 
 def vevent(uid, start, end, summary, *, categories=None, transp=None, organizer=None,
-           attendees=(), rrule=None, date_only=False) -> str:
+           attendees=(), rrule=None, date_only=False, status=None) -> str:
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//EN", "BEGIN:VEVENT",
              f"UID:{uid}", "DTSTAMP:20260101T000000Z"]
     if date_only:
@@ -182,6 +182,8 @@ def vevent(uid, start, end, summary, *, categories=None, transp=None, organizer=
         lines.append("CATEGORIES:" + ",".join(categories))
     if transp:
         lines.append(f"TRANSP:{transp}")
+    if status:
+        lines.append(f"STATUS:{status}")
     if organizer:
         lines.append(f"ORGANIZER:mailto:{organizer}")
     for a in attendees:

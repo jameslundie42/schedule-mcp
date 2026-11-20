@@ -73,6 +73,24 @@ def busy_windows(events: Iterable[Event]) -> list[tuple[datetime, datetime]]:
     return sorted(e.window for e in events if consumes_time(e))  # type: ignore[misc]
 
 
+def scheduled_seconds(events: Iterable[Event], window_start: datetime, window_end: datetime) -> float:
+    """Seconds of [window_start, window_end) taken by timed events that consume time.
+
+    The same rule as free slots and conflicts (``consumes_time``): a cancelled or
+    Free event takes nothing. Overlapping events count once -- two meetings in
+    one hour are one hour scheduled, not two. All-day events stay out, as they
+    always have here, so a Busy vacation does not read as a full day of meetings.
+    """
+    total = 0.0
+    cursor = window_start
+    for start, end in busy_windows(e for e in events if not e.all_day):
+        start, end = max(start, cursor), min(end, window_end)
+        if end > start:
+            total += (end - start).total_seconds()
+            cursor = end
+    return total
+
+
 # ---------------------------------------------------------------------------
 # Free slots
 # ---------------------------------------------------------------------------
@@ -134,18 +152,23 @@ def find_conflicts(events: Iterable[Event]) -> dict:
     compared with every later event that starts before it ends, not only the
     next one, so a short event nested inside a long one no longer hides later
     collisions with the long one (defect #9).
+
+    Instances of one series never conflict with each other, as an overlap or
+    as a tight transition: a daily series whose instances each run two days
+    overlaps itself, and reporting it against itself is noise (seen live
+    2026-11-16).
     """
     parsed = sorted(
-        (e.start, e.end, e.title, e.id)
-        for e in events
-        if consumes_time(e)
+        (e for e in events if consumes_time(e)),
+        key=lambda e: (e.start, e.end, e.title, e.id),
     )
 
     overlaps: list[dict] = []
     tight: list[dict] = []
     long_events: list[dict] = []
 
-    for i, (s1, e1, title1, _id1) in enumerate(parsed):
+    for i, ev in enumerate(parsed):
+        s1, e1, title1 = ev.start, ev.end, ev.title
         if (e1 - s1).total_seconds() > LONG_EVENT_SECONDS:
             long_events.append({
                 "event": title1,
@@ -154,25 +177,26 @@ def find_conflicts(events: Iterable[Event]) -> dict:
                 "duration_hours": round((e1 - s1).total_seconds() / 3600, 1),
             })
 
-        for s2, e2, title2, _id2 in parsed[i + 1:]:
-            if s2 >= e1:
+        others = [o for o in parsed[i + 1:] if not _same_series(ev, o)]
+        for other in others:
+            if other.start >= e1:
                 break
             overlaps.append({
                 "event_1": title1,
-                "event_2": title2,
-                "overlap_start": s2.isoformat(),
-                "overlap_end": min(e1, e2).isoformat(),
+                "event_2": other.title,
+                "overlap_start": other.start.isoformat(),
+                "overlap_end": min(e1, other.end).isoformat(),
             })
 
-        if i + 1 < len(parsed):
-            s2, _e2, title2, _id2 = parsed[i + 1]
-            if s2 >= e1 and (s2 - e1).total_seconds() < TIGHT_TRANSITION_SECONDS:
+        if others:
+            nxt = others[0]
+            if nxt.start >= e1 and (nxt.start - e1).total_seconds() < TIGHT_TRANSITION_SECONDS:
                 tight.append({
                     "event_1": title1,
                     "event_1_end": e1.isoformat(),
-                    "event_2": title2,
-                    "event_2_start": s2.isoformat(),
-                    "gap_minutes": round((s2 - e1).total_seconds() / 60, 1),
+                    "event_2": nxt.title,
+                    "event_2_start": nxt.start.isoformat(),
+                    "gap_minutes": round((nxt.start - e1).total_seconds() / 60, 1),
                 })
 
     return {
@@ -181,6 +205,12 @@ def find_conflicts(events: Iterable[Event]) -> dict:
         "long_events": long_events,
         "all_clear": not overlaps and not tight,
     }
+
+
+def _same_series(a: Event, b: Event) -> bool:
+    # After the D10 merge, two events sharing a UID are two instances of one
+    # series (a copy of the same instance would have been merged away).
+    return a.uid is not None and a.uid == b.uid
 
 
 # ---------------------------------------------------------------------------

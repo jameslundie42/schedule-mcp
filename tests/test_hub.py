@@ -437,6 +437,22 @@ def test_the_day_brief_gathers_today_and_what_is_coming(tasks):
         >= {"Write docs"}
 
 
+def test_the_day_brief_counts_overlaps_once_and_cancelled_events_not_at_all(tasks):
+    # Seen live 2026-11-16: a cancelled 18:00-22:30 movie added 2.0 hours.
+    dav = tasks
+    dav.put_object("personal", "m.ics", vevent("m", "20260218T020000Z", "20260218T063000Z", "Movie",
+                                               status="CANCELLED"))
+    dav.put_object("personal", "s.ics", vevent("s", "20260217T173000Z", "20260217T183000Z", "Sync"))
+    make_hub(dav, {PRIMARY: [timed_event("Standup", "09:00", "10:00")]})
+
+    out = tool("schedule_day_brief", date=DAY)
+
+    assert out["scheduled_hours_8_to_20"] == 1.5  # 09:00-10:30, the overlap counted once
+    movie = next(e for e in out["today"] if e["title"] == "Movie")
+    assert movie["status"] == "cancelled"  # still listed, and marked
+    assert out["conflicts"]["long_events"] == []
+
+
 def test_a_tool_error_names_the_fix(dav):
     make_hub(dav)
 

@@ -277,3 +277,9 @@ def test_a_free_timed_event_does_not_block_either(gcal_events):
     )
 
     assert find_free_slots(DAY, 60) == FULL_DAY
+
+
+def test_a_cancelled_event_does_not_block(gcal_events):
+    gcal_events([{**timed_event("Movie", "09:00", "17:00"), "status": "cancelled"}])
+
+    assert find_free_slots(DAY, 60) == FULL_DAY

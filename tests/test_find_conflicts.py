@@ -327,3 +327,50 @@ def test_a_free_timed_event_is_not_a_tight_transition(conflicts):
 
     assert result["tight_transitions"] == []
     assert result["all_clear"] is True
+
+
+# ---------------------------------------------------------------------------
+# Cancelled events, and series that overlap themselves (both seen live 2026-11-16)
+# ---------------------------------------------------------------------------
+
+def test_a_cancelled_event_conflicts_with_nothing(conflicts):
+    result = conflicts(
+        [
+            {**timed_event("Movie", "18:00", "22:30"), "status": "cancelled"},
+            timed_event("Net", "20:00", "20:15"),
+        ]
+    )
+
+    assert result["overlaps"] == []
+    assert result["long_events"] == []
+    assert result["all_clear"] is True
+
+
+def _instance(summary, start, end, n):
+    # Instances of one recurring series: their own ids, one shared iCalUID.
+    return {**timed_event(summary, start, end, event_id=f"room_{n}"), "iCalUID": "room@google.com"}
+
+
+def test_instances_of_one_series_do_not_overlap_each_other(conflicts):
+    result = conflicts([_instance("Room", "09:00", "11:00", 1), _instance("Room", "10:00", "12:00", 2)])
+
+    assert result["overlaps"] == []
+    assert result["all_clear"] is True
+
+
+def test_instances_of_one_series_are_not_a_tight_transition(conflicts):
+    result = conflicts([_instance("Room", "09:00", "10:00", 1), _instance("Room", "10:05", "11:00", 2)])
+
+    assert result["tight_transitions"] == []
+
+
+def test_a_series_still_conflicts_with_other_events(conflicts):
+    result = conflicts(
+        [
+            _instance("Room", "09:00", "11:00", 1),
+            _instance("Room", "10:00", "12:00", 2),
+            timed_event("Standup", "11:30", "11:45"),
+        ]
+    )
+
+    assert [(o["event_1"], o["event_2"]) for o in result["overlaps"]] == [("Room", "Standup")]
