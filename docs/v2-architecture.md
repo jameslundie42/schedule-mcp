@@ -20,7 +20,7 @@ Two things change:
 1. **Backends.** Nextcloud (calendars, tasks, and since 2026-11-15 notes) replaces Notion. Google Calendar stays, demoted to a read-mostly secondary source. TriliumNext was the notes backend until 2026-11-15 (D4 correction).
 2. **Scope.** v1 was a personal scheduler. v2 is meant to grow into the hub across side projects — civic work, community organizing, software side projects, creative work, and whatever comes next. The project list itself lives in an untracked registry, not in this repo (D6). v2 builds the *schema* for that; the hub *views* come later.
 
-Non-goals for v2: cross-project rollup dashboards, per-project scheduling policy, ReaperMCP integration. All deferred by design.
+Non-goals for v2: cross-project rollup dashboards, per-project scheduling policy, integration with the operator's other MCP servers. All deferred by design.
 
 ---
 
