@@ -374,3 +374,15 @@ def test_a_series_still_conflicts_with_other_events(conflicts):
     )
 
     assert [(o["event_1"], o["event_2"]) for o in result["overlaps"]] == [("Room", "Standup")]
+
+
+def test_a_meeting_inside_two_instances_of_a_series_is_listed_once(conflicts):
+    result = conflicts(
+        [
+            _instance("Room", "09:00", "11:00", 1),
+            _instance("Room", "10:00", "12:00", 2),
+            timed_event("Standup", "10:15", "10:30"),
+        ]
+    )
+
+    assert [(o["event_1"], o["event_2"]) for o in result["overlaps"]] == [("Room", "Standup")]

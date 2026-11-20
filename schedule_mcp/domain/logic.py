@@ -166,6 +166,7 @@ def find_conflicts(events: Iterable[Event]) -> dict:
     overlaps: list[dict] = []
     tight: list[dict] = []
     long_events: list[dict] = []
+    seen: set = set()
 
     for i, ev in enumerate(parsed):
         s1, e1, title1 = ev.start, ev.end, ev.title
@@ -181,6 +182,12 @@ def find_conflicts(events: Iterable[Event]) -> dict:
         for other in others:
             if other.start >= e1:
                 break
+            # A meeting inside two overlapping instances of one series would
+            # otherwise be listed once per instance, identically.
+            key = (_series_key(ev), _series_key(other), other.start, min(e1, other.end))
+            if key in seen:
+                continue
+            seen.add(key)
             overlaps.append({
                 "event_1": title1,
                 "event_2": other.title,
@@ -211,6 +218,10 @@ def _same_series(a: Event, b: Event) -> bool:
     # After the D10 merge, two events sharing a UID are two instances of one
     # series (a copy of the same instance would have been merged away).
     return a.uid is not None and a.uid == b.uid
+
+
+def _series_key(event: Event) -> str:
+    return event.uid or event.id
 
 
 # ---------------------------------------------------------------------------
