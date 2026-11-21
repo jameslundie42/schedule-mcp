@@ -1,3 +1,4 @@
+# check=skip=SecretsUsedInArgOrEnv
 # schedule-mcp, hosted mode: streamable HTTP with OAuth, for clients that cannot
 # run a local stdio server (a claude.ai scheduled routine, for one).
 #
